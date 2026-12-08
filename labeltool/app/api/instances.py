@@ -29,6 +29,7 @@ from flask import Response, jsonify, request
 from PIL import Image
 
 from core import paths
+from core.util import append_line
 from core import conditions as _conditions   # 261129 E11: 실험 조건표(없으면 unassigned)
 from domain import dupes as DUP
 from domain import rules
@@ -579,57 +580,58 @@ def register(app: Any, ctx: Any) -> None:
             # **덮어썼다.** 그래서 3차 판정의 flag(«사람 확인 필요 … 후보 좌표») 68장은 사람이
             # 번호를 한 번 저장하는 순간 왜 flag 였는지가 사라지고, exclude 였던 사진은 fixed 가
             # 되어 내보내기에 되살아났다. → 판정은 남기고, 메모는 앞에 붙이고, 직전 것은 prev 에 둔다.
-            before = DUP.read_status(fruit).get(stem) or {}
-            prev_status = before.get("status", "unreviewed")
-            prev_note = str(before.get("note") or "")
-            note = ("번호 편집 " + " ".join("%s=%s" % (k, counts.get(k)) for k in
-                                         ("erase", "merge", "split", "add") if counts.get(k))).strip()
-            # 0918 사이클2 (사이클1 3차 판정 ②-7): 세 저장 중 **번호 저장만** 사람이 적은 메모를
-            # 서버에 안 보냈다. 앞머리 «번호 편집 …» 은 그대로 둔다 — P2 가 «두 번째 저장인가» 를
-            # 그 앞머리로 판별하기 때문이다. 메모 칸은 이 사진의 옛 메모로 미리 채워져 있으므로
-            # (app.js openItem), 옛 메모에 이미 들어 있는 말은 붙이지 않는다(두 번 적히지 않게).
-            hn = (d.get("note") or "").strip()[:rules.NOTE_MAX]
-            # 0918 사이클2 **2차 검수**: 위 규칙만으로는 **두 번째** 번호 저장에서 사람 메모가
-            # 통째로 사라졌다(실측 s4_paint8 ②-7′ · s1_api 가-P2). 화면의 메모 칸은 «내 앞 저장»
-            # 메모(«번호 편집 … · <사람 메모> · (이전) …»)로 미리 채워져 있어서, 그것을 그대로
-            # 보내면 hn 이 prev_note 안에 있다는 이유로 버려졌기 때문이다.
-            # → 자동으로 붙는 앞머리(«번호 편집 …»)와 꼬리(«(이전) …»)를 떼고 «사람이 쓴 몫» 만 남긴다.
-            if hn.startswith("번호 편집"):
-                hn = hn.split(" · (이전) ")[0]
-                hn = hn.split(" · ", 1)[1] if " · " in hn else ""
-            elif hn and hn == prev_note:
-                # 메모 칸을 **손대지 않았다**(openItem 이 옛 메모로 채워 둔 그대로) → «(이전)» 으로 이미 남는다.
-                # ⚠ «들어 있으면(in)» 으로 보면 안 된다 — 사람이 적은 메모는 앞 저장의 메모 안에
-                #   들어 있으므로, 두 번째 저장에서 그것까지 버려진다(실측 s4_paint8 ②-7′).
-                hn = ""
-            if hn and hn not in note:
-                note = (note + " · " + hn)[:rules.NOTE_MAX]
-            # 0918 UI사이클3 2차: **두 번째 저장**에서도 «(이전) …» 를 지키지 않으면, 화면에 남는
-            # 메모가 «번호 편집 …» 뿐이 되어 flag 사유와 P4 의 노란 점선(메모 좌표로 그린다)이
-            # 사라진다(실측: 두 번 저장하니 노란 화소 117 → 0). prev 에 넣어 둔 «맨 처음» 메모를 쓴다.
-            keep_note = prev_note
-            if prev_note.startswith("번호 편집"):
-                keep_note = str((before.get("prev") or {}).get("note") or "") \
-                    if isinstance(before.get("prev"), dict) else ""
-            if keep_note and not keep_note.startswith("번호 편집"):
-                note = (note + " · (이전) " + keep_note)[:rules.NOTE_MAX]
-            # exclude·flag 는 «이 사진을 어떻게 쓸지» 에 대한 판정이라 번호 편집이 뒤집지 않는다.
-            new_status = rules.status_after_instance_save(prev_status)
-            st = update_status(fruit, stem, new_status, d["by"].strip()[:rules.NAME_MAX], note[:rules.NOTE_MAX])
-            if "prev" in before:
-                st["prev"] = before["prev"]            # 두 번째 저장에서도 «맨 처음» 것을 지킨다
-            elif prev_status != "unreviewed" or prev_note:
-                st["prev"] = {"status": prev_status, "note": prev_note[:rules.NOTE_MAX],
-                              "by": before.get("by") or ""}
-            st["instances_edited"] = True
-            st["instance_counts"] = {k: int(counts.get(k) or 0) for k in ("erase", "merge", "split", "add")}
-            ctx["write_status_entry"](fruit, stem, st)
-            # 0918 사이클4 결정 1: **저장 = 그 작업의 확정(수정함)**. 마스크 «수정본 저장» 과 같은
-            # 규칙. `confirmed_instances` 칸에만 쓰므로 마스크 확정(`confirmed`)은 그대로다.
-            # ⚠ 반드시 write_status_entry **뒤**에 — 그 함수는 항목을 통째로 덮어쓰기 때문이다.
-            conf = ctx.get("confirm_status")
-            if conf:
-                conf(fruit, [(stem, "fixed")], d["by"].strip()[:rules.NAME_MAX], note[:rules.NOTE_MAX], "instances")
+            with lock_for("status:" + fruit):   # 261208: 읽기→쓰기→확정을 한 판정 잠금 안에서(사이에 남의 확정이 끼면 덮였다)
+                before = DUP.read_status(fruit).get(stem) or {}
+                prev_status = before.get("status", "unreviewed")
+                prev_note = str(before.get("note") or "")
+                note = ("번호 편집 " + " ".join("%s=%s" % (k, counts.get(k)) for k in
+                                             ("erase", "merge", "split", "add") if counts.get(k))).strip()
+                # 0918 사이클2 (사이클1 3차 판정 ②-7): 세 저장 중 **번호 저장만** 사람이 적은 메모를
+                # 서버에 안 보냈다. 앞머리 «번호 편집 …» 은 그대로 둔다 — P2 가 «두 번째 저장인가» 를
+                # 그 앞머리로 판별하기 때문이다. 메모 칸은 이 사진의 옛 메모로 미리 채워져 있으므로
+                # (app.js openItem), 옛 메모에 이미 들어 있는 말은 붙이지 않는다(두 번 적히지 않게).
+                hn = (d.get("note") or "").strip()[:rules.NOTE_MAX]
+                # 0918 사이클2 **2차 검수**: 위 규칙만으로는 **두 번째** 번호 저장에서 사람 메모가
+                # 통째로 사라졌다(실측 s4_paint8 ②-7′ · s1_api 가-P2). 화면의 메모 칸은 «내 앞 저장»
+                # 메모(«번호 편집 … · <사람 메모> · (이전) …»)로 미리 채워져 있어서, 그것을 그대로
+                # 보내면 hn 이 prev_note 안에 있다는 이유로 버려졌기 때문이다.
+                # → 자동으로 붙는 앞머리(«번호 편집 …»)와 꼬리(«(이전) …»)를 떼고 «사람이 쓴 몫» 만 남긴다.
+                if hn.startswith("번호 편집"):
+                    hn = hn.split(" · (이전) ")[0]
+                    hn = hn.split(" · ", 1)[1] if " · " in hn else ""
+                elif hn and hn == prev_note:
+                    # 메모 칸을 **손대지 않았다**(openItem 이 옛 메모로 채워 둔 그대로) → «(이전)» 으로 이미 남는다.
+                    # ⚠ «들어 있으면(in)» 으로 보면 안 된다 — 사람이 적은 메모는 앞 저장의 메모 안에
+                    #   들어 있으므로, 두 번째 저장에서 그것까지 버려진다(실측 s4_paint8 ②-7′).
+                    hn = ""
+                if hn and hn not in note:
+                    note = (note + " · " + hn)[:rules.NOTE_MAX]
+                # 0918 UI사이클3 2차: **두 번째 저장**에서도 «(이전) …» 를 지키지 않으면, 화면에 남는
+                # 메모가 «번호 편집 …» 뿐이 되어 flag 사유와 P4 의 노란 점선(메모 좌표로 그린다)이
+                # 사라진다(실측: 두 번 저장하니 노란 화소 117 → 0). prev 에 넣어 둔 «맨 처음» 메모를 쓴다.
+                keep_note = prev_note
+                if prev_note.startswith("번호 편집"):
+                    keep_note = str((before.get("prev") or {}).get("note") or "") \
+                        if isinstance(before.get("prev"), dict) else ""
+                if keep_note and not keep_note.startswith("번호 편집"):
+                    note = (note + " · (이전) " + keep_note)[:rules.NOTE_MAX]
+                # exclude·flag 는 «이 사진을 어떻게 쓸지» 에 대한 판정이라 번호 편집이 뒤집지 않는다.
+                new_status = rules.status_after_instance_save(prev_status)
+                st = update_status(fruit, stem, new_status, d["by"].strip()[:rules.NAME_MAX], note[:rules.NOTE_MAX])
+                if "prev" in before:
+                    st["prev"] = before["prev"]            # 두 번째 저장에서도 «맨 처음» 것을 지킨다
+                elif prev_status != "unreviewed" or prev_note:
+                    st["prev"] = {"status": prev_status, "note": prev_note[:rules.NOTE_MAX],
+                                  "by": before.get("by") or ""}
+                st["instances_edited"] = True
+                st["instance_counts"] = {k: int(counts.get(k) or 0) for k in ("erase", "merge", "split", "add")}
+                ctx["write_status_entry"](fruit, stem, st)
+                # 0918 사이클4 결정 1: **저장 = 그 작업의 확정(수정함)**. 마스크 «수정본 저장» 과 같은
+                # 규칙. `confirmed_instances` 칸에만 쓰므로 마스크 확정(`confirmed`)은 그대로다.
+                # ⚠ 반드시 write_status_entry **뒤**에 — 그 함수는 항목을 통째로 덮어쓰기 때문이다.
+                conf = ctx.get("confirm_status")
+                if conf:
+                    conf(fruit, [(stem, "fixed")], d["by"].strip()[:rules.NAME_MAX], note[:rules.NOTE_MAX], "instances")
         return jsonify({"ok": True, "n_instances": int(ids.size),
                         "max_id": int(ids.max()) if ids.size else 0,
                         # N6: 전경인데 번호가 없어 이진본에 그대로 둔 화소
@@ -661,29 +663,30 @@ def register(app: Any, ctx: Any) -> None:
             from api import usercopy as _usercopy                  # 261129 E12: 내 이름별 사본에 «되돌림» 표시(가져오기 순환 피하려고 여기서)
             _usercopy.mark_reverted(d.get("by"), fruit, stem, ("instances_fixed", "masks_fixed"))
             # 편집 기록만 남고 파일은 이미 없는 사진(고치기 전 판이 만든 상태)도 치워야 한다.
-            before = DUP.read_status(fruit).get(stem) or {}
-            had_record = bool(before.get("instances_edited")) or ("instance_counts" in before)
-            if not removed and not had_record:
-                return jsonify({"ok": True, "removed": [], "changed": False, "status": before})
-            # 0917 ab사이클2 P2: 번호 편집 «전» 의 판정·메모가 prev 에 있으면 그것으로 되돌린다.
-            # (없으면 예전처럼 unreviewed — 번호만 고쳤던 사진이다)
-            # 판정·메모·검수자는 «한 벌» 이므로 셋을 함께 되돌린다(누가 되돌렸는지는 at 로 남는다)
-            prev = before.get("prev") if isinstance(before.get("prev"), dict) else None
-            st = update_status(fruit, stem,
-                               (prev or {}).get("status") or "unreviewed",
-                               (prev.get("by") if prev else None) or d["by"].strip()[:rules.NAME_MAX],
-                               (prev or {}).get("note") if prev else "번호 편집 되돌림")
-            # ponytail: update_status 가 쓴 «편집 기록이 아직 남은» 항목을 곧바로 덮어써서 지운다.
-            # 두 번 쓰는 사이(같은 inst 자물쇠 안이지만 status 자물쇠는 놓은 상태)에 다른 요청이
-            # status.json 을 읽으면 기록이 아직 보일 수 있다 — 저장 쪽(api_save_instances)도 같은 방식이다.
-            st.pop("instances_edited", None)
-            st.pop("instance_counts", None)
-            st.pop("prev", None)
-            st = ctx["write_status_entry"](fruit, stem, st)
-            # 0918 사이클4 3차 전 소수정(총괄 결정 1): 되돌렸으면 **번호 확정도 지운다.**
-            # 마스크 쪽(/api/revert)과 **같은 함수**(server.clear_confirm) 한 곳에서 한다.
-            # write_status_entry **뒤**에 — 그 함수는 항목을 통째로 덮어쓴다(저장 쪽과 같은 순서).
-            cleared, st = ctx["clear_confirm"](fruit, stem, "instances")
+            with lock_for("status:" + fruit):   # 261208: 읽기→쓰기→확정을 한 판정 잠금 안에서(사이에 남의 확정이 끼면 덮였다)
+                before = DUP.read_status(fruit).get(stem) or {}
+                had_record = bool(before.get("instances_edited")) or ("instance_counts" in before)
+                if not removed and not had_record:
+                    return jsonify({"ok": True, "removed": [], "changed": False, "status": before})
+                # 0917 ab사이클2 P2: 번호 편집 «전» 의 판정·메모가 prev 에 있으면 그것으로 되돌린다.
+                # (없으면 예전처럼 unreviewed — 번호만 고쳤던 사진이다)
+                # 판정·메모·검수자는 «한 벌» 이므로 셋을 함께 되돌린다(누가 되돌렸는지는 at 로 남는다)
+                prev = before.get("prev") if isinstance(before.get("prev"), dict) else None
+                st = update_status(fruit, stem,
+                                   (prev or {}).get("status") or "unreviewed",
+                                   (prev.get("by") if prev else None) or d["by"].strip()[:rules.NAME_MAX],
+                                   (prev or {}).get("note") if prev else "번호 편집 되돌림")
+                # ponytail: update_status 가 쓴 «편집 기록이 아직 남은» 항목을 곧바로 덮어써서 지운다.
+                # 두 번 쓰는 사이 잠금 없이 읽는 화면(목록 등)은 기록을 잠깐 볼 수 있다(쓰는 쪽은 261208부터 같은
+                # 판정 잠금 안이라 남의 확정을 덮지 않는다) — 저장 쪽(api_save_instances)도 같은 방식이다.
+                st.pop("instances_edited", None)
+                st.pop("instance_counts", None)
+                st.pop("prev", None)
+                st = ctx["write_status_entry"](fruit, stem, st)
+                # 0918 사이클4 3차 전 소수정(총괄 결정 1): 되돌렸으면 **번호 확정도 지운다.**
+                # 마스크 쪽(/api/revert)과 **같은 함수**(server.clear_confirm) 한 곳에서 한다.
+                # write_status_entry **뒤**에 — 그 함수는 항목을 통째로 덮어쓴다(저장 쪽과 같은 순서).
+                cleared, st = ctx["clear_confirm"](fruit, stem, "instances")
         return jsonify({"ok": True, "removed": removed, "changed": True,
                         "restored": bool(prev), "status": st, "confirmed_cleared": cleared})
 
@@ -741,8 +744,7 @@ def register(app: Any, ctx: Any) -> None:
         with lock_for("worklog"):
             if rid and rid in wl_seen_ids():
                 return jsonify({"ok": True, "dup": True})
-            with open(worklog, "a", encoding="utf-8") as f:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            append_line(worklog, json.dumps(row, ensure_ascii=False))
             if rid:
                 wl_ids.add(rid)
         return jsonify({"ok": True})

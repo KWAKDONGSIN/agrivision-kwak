@@ -46,7 +46,7 @@ import uuid
 from flask import abort, jsonify, request, send_file, send_from_directory, Response
 
 from core import paths
-from core.util import err_json, now_str
+from core.util import append_line, err_json, now_str
 from domain import rules
 from domain.maskio import bool_to_png_bytes, load_mask_bool
 
@@ -348,10 +348,7 @@ def run_different(pairs: list, value: dict) -> int:
 def _append(kind: str, row: dict) -> None:
     p = log_path(kind)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    append_line(p, json.dumps(row, ensure_ascii=False), sync=True)
 
 
 def _last_pub(J: dict) -> Any:

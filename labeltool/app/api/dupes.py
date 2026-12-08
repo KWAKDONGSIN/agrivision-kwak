@@ -71,7 +71,7 @@ def register(app: Any, ctx: Any) -> None:
             return err_json("중복 목록(duplicates.json)이 없거나 중복 그룹이 없습니다.", 200)
         changed = skipped = kept_human = 0
         with lock_for("status:" + fruit):
-            data = read_status(fruit)
+            data = read_status(fruit, strict=True)
             for s, rep in pairs:
                 if s not in stem_set(fruit):
                     skipped += 1
@@ -120,7 +120,7 @@ def register(app: Any, ctx: Any) -> None:
             #    그래서 손대기 «전» 의 status.json 을 통째로 한 벌 남겨 둔다.
             #    0918 UI사이클4 N10: 다만 **되돌릴 것이 0장이면** 백업도 만들지 않는다. 전에는 0장에도
             #    _status_backup_<시각>.json 이 하나씩 생겨 공용 data/ 에 쌓였다(사이클3 2차가 11개를 남겼다).
-            data = read_status(fruit)
+            data = read_status(fruit, strict=True)
             # 0918 UI사이클5 2차: 전에는 «메모가 «중복: » 으로 시작» 도 같이 봤다. 그 조건은 `src` 표식이
             # 생긴 뒤로는 덤인데(표식은 이 단추만 남긴다), **번호 저장을 한 번 하면 메모 앞부분이
             # «번호 편집 … · (이전) 중복: …» 으로 바뀌어**(instances.py) 이 단추가 자기가 넣은 제외를
@@ -175,7 +175,7 @@ def register(app: Any, ctx: Any) -> None:
         here = stem_set(fruit)
         changed, skipped = [], []
         with lock_for("status:" + fruit):
-            data = read_status(fruit)
+            data = read_status(fruit, strict=True)
             rep = DUP.pick_representative(group, data)
             for s in group:
                 if s == rep:
@@ -220,7 +220,7 @@ def register(app: Any, ctx: Any) -> None:
         stems = [s for s in (d.get("stems") or []) if isinstance(s, str)][:rules.UNDO_STEMS_MAX]
         changed, kept = [], []
         with lock_for("status:" + fruit):
-            data = read_status(fruit)
+            data = read_status(fruit, strict=True)
             for s in stems:
                 rec = data.get(s)
                 # 0918 UI사이클5 2차: «메모가 «중복: » 으로 시작» 조건을 뺐다 — 번호를 한 번 저장하면

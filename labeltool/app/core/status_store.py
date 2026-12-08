@@ -20,17 +20,23 @@ from domain.statusfmt import CONFIRM_KINDS, confirmed_of
 
 
 
-def read_status(fruit: str) -> dict[str, Any]:
-    """판정 JSON을 읽으며 없거나 잘못된 파일은 빈 사전으로 돌려준다."""
+def read_status(fruit: str, strict: bool = False) -> dict[str, Any]:
+    """판정 JSON을 읽으며 없거나 잘못된 파일은 빈 사전으로 돌려준다.
+    strict=True(다시 쓸 사람용): 파일이 있는데 못 읽으면 예외 — 빈 사전에 한 줄 더해 덮어쓰면 판정이 통째로 사라진다."""
     p = status_file(fruit)
     if not os.path.exists(p):
         return {}
     try:
         with open(p, "r", encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except Exception:
-        return {}
+        if isinstance(d, dict):
+            return d
+        err = "사전이 아님(%s)" % type(d).__name__
+    except Exception as e:
+        err = repr(e)
+    if strict:
+        raise RuntimeError("%s 를 읽을 수 없어 저장을 멈춥니다: %s" % (p, err))
+    return {}
 
 
 def write_status(fruit: str, data: Any) -> None:
@@ -80,7 +86,7 @@ def update_status(fruit: str, stem: str, status: Any=None, by: Any=None, note: A
     (판정이 «수정함» 으로 풀리는 것 자체는 그대로 둔다 — 사람이 고쳤으면 풀리는 것이 맞다.)
     """
     with lock_for("status:" + fruit):
-        d = read_status(fruit)
+        d = read_status(fruit, strict=True)
         rec = d.get(stem, {})
         # 0919 사이클5 **2차 검수**(실측: 2차 시나리오 10단계 · 복숭아 `210629-t2-05`):
         # 위 조건이 **flag·exclude 뿐**이어서, AI 제안이 «원본 OK»(ok)·«수정함»(fixed) 인 사진은
@@ -128,7 +134,7 @@ def confirm_status(fruit: str, pairs: Any, by: Any, note: Any, kind: str="mask")
     out = {}
     skipped = []
     with lock_for("status:" + fruit):
-        d = read_status(fruit)
+        d = read_status(fruit, strict=True)
         at = now_str()
         for i, (stem, v) in enumerate(pairs):
             rec = d.get(stem) or {}
@@ -161,7 +167,7 @@ def clear_confirm(fruit: str, stem: str, kind: str) -> Any:
     """
     key = CONFIRM_KINDS.get(kind)
     with lock_for("status:" + fruit):
-        d = read_status(fruit)
+        d = read_status(fruit, strict=True)
         rec = d.get(stem) or {}
         if not key or key not in rec:
             return None, rec                   # 원래 확정이 없었다 → 아무것도 바꾸지 않는다
@@ -179,7 +185,7 @@ def write_status_entry(fruit: str, stem: str, entry: Any) -> Any:
     (부르는 쪽은 inst:<과일>:<사진> 자물쇠만 쥐고 있어 겹치지 않는다.)
     """
     with lock_for("status:" + fruit):
-        d = read_status(fruit)
+        d = read_status(fruit, strict=True)
         d[stem] = entry
         write_status(fruit, d)
     return entry

@@ -109,22 +109,22 @@ def _save_verdict(fruit, stem, by, note):
     사람이 메모를 적었으면 그 뒤에 이어 붙인다.
     반환: (status 항목, 제외를 지켰나)
     """
-    with lock_for("status:" + fruit):
+    with lock_for("status:" + fruit):   # 261208: 읽기→쓰기→확정을 한 판정 잠금 안에서(사이에 남의 확정이 끼면 덮였다)
         before = read_status(fruit).get(stem) or {}
-    if not rules.mask_save_keeps_exclude(before.get("status")):
-        return update_status(fruit, stem, "fixed", by, note, keep_prev=True), False
-    old = str(before.get("note") or "")
-    # 메모 칸은 **이 사진의 메모로 미리 채워져** 있다(app.js:338). 그래서 보통 note 는 `old` 로
-    # 시작한다 — 그 때는 보낸 것을 그대로 쓴다(사람이 뒤에 몇 글자 덧붙인 것까지 그대로 남는다).
-    # 0918 UI사이클5 **2차**: 앞 판은 «글자가 똑같을 때만» 안 붙였다(`old.startswith(note)`).
-    # 그래서 사람이 미리 채워진 메모 뒤에 한 마디를 덧붙이면(가장 흔한 행동) 옛 메모가 통째로
-    # 한 번 더 붙었다 — 실측 «중복: A · (수정본 저장) 중복: A 다시 봤음»(cycle_5/stage2/r1_mix.py S4).
-    # 칸을 비우고 딴 말을 적은 경우만 뒤에 이어 붙인다. 어느 쪽이든 **앞부분(old)이 그대로 남는다**
-    # — «중복: » 으로 시작하는지를 보는 곳들이 있기 때문이다.
-    new_note = rules.merge_exclude_note(old, note)      # 앞부분(old)은 늘 그대로(규칙 함수)
-    # keep_prev=True 로 «제외» 를 prev 에도 한 벌 적어 둔다 — «수정본 되돌리기» 가 돌아갈 자리다.
-    st = update_status(fruit, stem, "exclude", by, new_note, keep_prev=True)
-    return st, True
+        if not rules.mask_save_keeps_exclude(before.get("status")):
+            return update_status(fruit, stem, "fixed", by, note, keep_prev=True), False
+        old = str(before.get("note") or "")
+        # 메모 칸은 **이 사진의 메모로 미리 채워져** 있다(app.js:338). 그래서 보통 note 는 `old` 로
+        # 시작한다 — 그 때는 보낸 것을 그대로 쓴다(사람이 뒤에 몇 글자 덧붙인 것까지 그대로 남는다).
+        # 0918 UI사이클5 **2차**: 앞 판은 «글자가 똑같을 때만» 안 붙였다(`old.startswith(note)`).
+        # 그래서 사람이 미리 채워진 메모 뒤에 한 마디를 덧붙이면(가장 흔한 행동) 옛 메모가 통째로
+        # 한 번 더 붙었다 — 실측 «중복: A · (수정본 저장) 중복: A 다시 봤음»(cycle_5/stage2/r1_mix.py S4).
+        # 칸을 비우고 딴 말을 적은 경우만 뒤에 이어 붙인다. 어느 쪽이든 **앞부분(old)이 그대로 남는다**
+        # — «중복: » 으로 시작하는지를 보는 곳들이 있기 때문이다.
+        new_note = rules.merge_exclude_note(old, note)      # 앞부분(old)은 늘 그대로(규칙 함수)
+        # keep_prev=True 로 «제외» 를 prev 에도 한 벌 적어 둔다 — «수정본 되돌리기» 가 돌아갈 자리다.
+        st = update_status(fruit, stem, "exclude", by, new_note, keep_prev=True)
+        return st, True
 
 def register(app: Any, ctx: Any) -> None:
     """라우트 4개를 붙인다."""
@@ -250,21 +250,22 @@ def register(app: Any, ctx: Any) -> None:
             # 붓질 한 번 저장했다가 되돌리면 그 판정과 메모가 **통째로 사라졌다**(되살릴 길 없음).
             # 저장 때 update_status(keep_prev=True) 가 적어 둔 `prev` 로 되돌린다 —
             # 번호 쪽 api_revert_instances 와 **같은 규칙**이다. prev 가 없으면 예전과 똑같다.
-            prev = (read_status(fruit).get(stem) or {}).get("prev")
-            prev = prev if isinstance(prev, dict) else None
-            if os.path.exists(p):
-                os.remove(p)
-                removed = True
-            _usercopy.mark_reverted(by, fruit, stem, ("masks_fixed",))   # 261129 E12: 내 이름별 사본에 «되돌림» 표시
-            st = update_status(fruit, stem,
-                               (prev or {}).get("status") or "unreviewed",
-                               (prev.get("by") if prev else None) or by,
-                               (prev or {}).get("note") if prev else "수정본 되돌림")
-            if prev:
-                st = write_status_entry(fruit, stem, {k: v for k, v in st.items() if k != "prev"})
-            # 0918 사이클4 3차 전 소수정(총괄 결정 1): 파일을 지웠으면 **마스크 확정도 지운다.**
-            # 반드시 위 두 쓰기 **뒤**에 — write_status_entry 는 항목을 통째로 덮어쓴다.
-            cleared, st = clear_confirm(fruit, stem, "mask")
+            with lock_for("status:" + fruit):   # 261208: 읽기→쓰기→확정을 한 판정 잠금 안에서(사이에 남의 확정이 끼면 덮였다)
+                prev = (read_status(fruit).get(stem) or {}).get("prev")
+                prev = prev if isinstance(prev, dict) else None
+                if os.path.exists(p):
+                    os.remove(p)
+                    removed = True
+                _usercopy.mark_reverted(by, fruit, stem, ("masks_fixed",))   # 261129 E12: 내 이름별 사본에 «되돌림» 표시
+                st = update_status(fruit, stem,
+                                   (prev or {}).get("status") or "unreviewed",
+                                   (prev.get("by") if prev else None) or by,
+                                   (prev or {}).get("note") if prev else "수정본 되돌림")
+                if prev:
+                    st = write_status_entry(fruit, stem, {k: v for k, v in st.items() if k != "prev"})
+                # 0918 사이클4 3차 전 소수정(총괄 결정 1): 파일을 지웠으면 **마스크 확정도 지운다.**
+                # 반드시 위 두 쓰기 **뒤**에 — write_status_entry 는 항목을 통째로 덮어쓴다.
+                cleared, st = clear_confirm(fruit, stem, "mask")
         return jsonify({"ok": True, "removed": removed, "restored": bool(prev), "status": st,
                         "confirmed_cleared": cleared})
 

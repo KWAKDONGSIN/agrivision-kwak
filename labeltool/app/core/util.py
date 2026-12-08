@@ -27,8 +27,24 @@ def lock_for(key: str) -> Any:
     """같은 이름의 작업이 함께 쓰는 스레드 잠금을 돌려준다."""
     with _locks_guard:
         if key not in _locks:
-            _locks[key] = threading.Lock()
+            # 261208: 판정 잠금은 다시 잡을 수 있게 — 저장 묶음이 그 안에서 update_status·confirm_status(같은 잠금)를 부른다
+            _locks[key] = threading.RLock() if key.startswith("status:") else threading.Lock()
         return _locks[key]
+
+
+def append_line(path: str, line: str, sync: bool = False) -> None:
+    """한 줄 기록을 덧붙인다. 앞 기록이 쓰다 끊겨 줄바꿈 없이 끝났으면 먼저 줄을 바꾼다
+    (261208: 안 그러면 새 기록이 반쪽 줄에 붙어 다시 읽을 때 둘 다 버려졌다)."""
+    with open(path, "ab+") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write(line.encode("utf-8") + b"\n")
+        if sync:
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def now_str() -> str:
