@@ -22,6 +22,9 @@ V2 = os.environ.get("V2") == "1"
 from core.paths import DATA_DIR                                # noqa: E402
 random.seed(0)
 n_img = n_obj = 0
+lost_small = lost_frag = 0   # 261128: YOLO 다각형으로 바꾸며 잃는 것(정본 번호 마스크와 다른 점)을 센다
+# 261128: 사진마다 라벨 출처와 «사람이 확정한 정답인가» 를 남긴다 → make_session_split 이 검증에 사람 정답만 쓴다
+src_rows = ["key,fruit,stem,kind,human"]
 for sp in ("train", "val"):
     for k in ("images", "labels"):
         os.makedirs(os.path.join(OUT, k, sp), exist_ok=True)
@@ -31,10 +34,13 @@ for ci, f in enumerate(FR):
         continue
     st = read_status(f)
     for stem in stems_of(f):
-        c = (st.get(stem) or {}).get("confirmed") or {}
-        if c.get("status") == "exclude":
-            continue
+        conf = (st.get(stem) or {}).get("confirmed") or {}   # 261128: 아래 윤곽 변수 c 와 이름이 겹치지 않게(Codex 검토)
+        if conf.get("status") == "exclude":
+            continue                         # 사람이 뺀 사진. 툴은 열매 0개 저장을 막고 «제외» 로 받는다(빈 사진도 여기서 빠진다)
+        if conf.get("status") == "flag":
+            continue                         # 261128: 사람이 애매로 남긴 사진은 풀릴 때까지 넣지 않는다(규칙 R2·R10)
         arr, kind, _ = load_inst(f, stem)
+        v2_replaced = False                  # 261129: V2 가 라벨을 원본 정답으로 바꿨는가
         if V2 and f in ("grape", "peach"):
             gp = os.path.join(DATA_DIR, f, "instances_seed" if f == "grape" else "instances_gt", stem + ".png")
             mp = mask_path_of(f, stem)
@@ -48,7 +54,7 @@ for ci, f in enumerate(FR):
                     nxt = int(g.max())
                     for k in np.nonzero(sz >= 300)[0]:
                         nxt += 1; g[left == k + 1] = nxt
-                arr = g
+                arr = g; v2_replaced = True
         if arr is None:                      # 번호가 없는 과일(포도 원본): 칠한 덩어리마다 한 열매(툴의 cc4 와 같다)
             mp = mask_path_of(f, stem)
             if not os.path.exists(mp):
@@ -60,9 +66,11 @@ for ci, f in enumerate(FR):
             if v == 0:
                 continue
             cs, _ = cv2.findContours((arr == v).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            cs = [c for c in cs if cv2.contourArea(c) >= 12]
-            if not cs:
-                continue
+            big = [c for c in cs if cv2.contourArea(c) >= 12]
+            if not big:
+                lost_small += 1; continue                         # 너무 작은 열매는 빠진다
+            lost_frag += len(cs) > 1                            # 조각난 열매는 가장 큰 조각만 남는다
+            cs = big
             c = max(cs, key=cv2.contourArea).reshape(-1, 2)      # 가려져 조각난 열매는 가장 큰 조각
             if len(c) < 3:
                 continue
@@ -70,6 +78,12 @@ for ci, f in enumerate(FR):
         if not lines:
             continue
         sp = "val" if random.random() < 0.1 else "train"
+        # 사람 정답 = 사람이 번호를 고친 것(fixed) 또는 사람이 «원본 그대로 맞음/고침» 으로 확정한 원본 번호(gt)
+        # 261129: 번호 라벨의 사람 확정은 confirmed_instances 에 남는다(번호 저장, instances.py). 마스크 확정(confirmed)만 보면
+        # 번호를 고쳐 확정한 사진이 빠지고, 마스크만 «맞음» 인 원본 번호(오류 목록 있음)가 들어갈 수 있다. V2 로 라벨을 바꾼 사진은 사람 정답 아님.
+        inst_st = ((st.get(stem) or {}).get("confirmed_instances") or {}).get("status")   # ci 는 위에서 클래스 번호라 다른 이름
+        human = int(kind in ("fixed", "gt") and inst_st in ("ok", "fixed") and not v2_replaced)
+        src_rows.append("%s__%s,%s,%s,%s,%d" % (f, stem, f, stem, kind or "cc4", human))
         src = img_path(f, stem)
         name = "%s__%s" % (f, stem)
         dst = os.path.join(OUT, "images", sp, name + os.path.splitext(src)[1])
@@ -81,4 +95,7 @@ for ci, f in enumerate(FR):
     print(f, "done", n_img, n_obj, flush=True)
 with open(os.path.join(OUT, "data.yaml"), "w") as fo:
     fo.write("path: %s\ntrain: images/train\nval: images/val\nnames: {0: apple, 1: blueberry, 2: grape, 3: peach}\n" % os.path.abspath(OUT))
-print("합계 사진 %d · 열매 %d" % (n_img, n_obj))
+with open(os.path.join(OUT, "sources.csv"), "w", encoding="utf-8") as fo:
+    fo.write(chr(10).join(src_rows) + chr(10))
+print("합계 사진 %d · 열매 %d · 사람 정답 %d" % (n_img, n_obj, sum(r.endswith(",1") for r in src_rows[1:])))
+print("변환 손실: 너무 작아 빠진 열매 %d · 조각 중 가장 큰 것만 남은 열매 %d (정본은 번호 마스크 PNG)" % (lost_small, lost_frag))

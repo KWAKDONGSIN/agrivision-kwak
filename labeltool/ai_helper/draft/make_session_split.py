@@ -7,7 +7,15 @@
 """
 import os, re, random, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "..", "yolo_ds_v2"); OUT = os.path.join(HERE, "..", "yolo_ds_v3")
+SRC = os.path.join(HERE, "..", os.environ.get("SPLIT_SRC", "yolo_ds_v2")); OUT = os.path.join(HERE, "..", os.environ.get("SPLIT_OUT", "yolo_ds_v3"))
+# 261128: HUMAN_VAL=1 이면 SRC/sources.csv 를 읽어, 검증 묶음은 사람 정답이 있는 묶음에서만 고르고 검증에는 사람 정답만 넣는다.
+# 검증 묶음의 사람 정답이 아닌 사진은 학습에도 넣지 않는다(같은 촬영 묶음이 학습에 새지 않게).
+HUMAN_VAL = os.environ.get("HUMAN_VAL") == "1"
+HUMAN = set()
+if HUMAN_VAL:
+    for ln in open(os.path.join(SRC, "sources.csv"), encoding="utf-8").read().splitlines()[1:]:   # 261129: 블루베리 이름에 띄어쓰기가 있어 split() 이면 줄이 깨졌다
+        k, *_, h = ln.split(",")
+        if h == "1": HUMAN.add(k)
 def group(fruit, stem):
     if fruit == "apple":
         m = re.match(r"^(.+?)(?:_image|_)\d+$", stem); return m.group(1) if m else stem
@@ -31,17 +39,21 @@ byf = collections.defaultdict(lambda: collections.defaultdict(list))
 for f, stem, sp, key in items: byf[f][group(f, stem)].append(key)
 for f, gs in byf.items():
     keys = list(gs); random.shuffle(keys); total = sum(len(v) for v in gs.values()); n = 0
+    if HUMAN_VAL: keys = [g for g in keys if any(k in HUMAN for k in gs[g])]
     for g in keys:
         if n >= 0.15 * total: break
         val.update(gs[g]); n += len(gs[g])
     print(f, "묶음", len(gs), "검증 사진", n, "/", total)
 for sp in ("train", "val"):
     for k in ("images", "labels"): os.makedirs(os.path.join(OUT, k, sp), exist_ok=True)
+dropped = 0
 for f, stem, sp, key in items:
     dsp = "val" if key in val else "train"
+    if HUMAN_VAL and dsp == "val" and key not in HUMAN:
+        dropped += 1; continue
     li = os.path.join(OUT, "labels", dsp, key + ".txt")
     if not os.path.lexists(li): os.symlink(os.path.realpath(os.path.join(SRC, "labels", sp, key + ".txt")), li)
     src = imgs[key]; di = os.path.join(OUT, "images", dsp, os.path.basename(src))
     if not os.path.lexists(di): os.symlink(os.path.realpath(src), di)
 open(os.path.join(OUT, "data.yaml"), "w").write("path: %s\ntrain: images/train\nval: images/val\nnames: {0: apple, 1: blueberry, 2: grape, 3: peach}\n" % os.path.abspath(OUT))
-print("끝")
+print("끝" + (" · 검증 묶음의 사람 정답 아닌 사진 %d장은 학습·검증 둘 다 뺌" % dropped if HUMAN_VAL else ""))
