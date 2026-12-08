@@ -61,6 +61,7 @@ async function postJSON(url, body) {
   if (!r.ok || j.ok === false) {
     const err = new Error(j.error || j.msg || ("서버 오류 " + r.status));
     err.conflict = r.status === 409 && !!j.conflict;   // 261202 s0-a: 남이 먼저 저장함
+    err.ver = j.edit_ver;                              // 261208: 서버의 지금 버전 — 덮어쓰기를 고르면 이것으로 다시 보낸다
     throw err;
   }
   return j;
@@ -166,22 +167,24 @@ function itemMark(it) {
 }
 const itemDone = (it) => { const m = itemMark(it); return m === "✓ " || m === "✕ "; };
 async function loadList(keepStem) {
-  S.fruit = $("#fruit").value;
-  try { localStorage.setItem("paint.fruit", S.fruit); } catch (e) { /* 무시 */ }
+  const f = S.fruit = $("#fruit").value;
+  try { localStorage.setItem("paint.fruit", f); } catch (e) { /* 무시 */ }
   const items = [];
   for (let page = 1; ; page++) {
-    const j = await getJSON(`/api/list?fruit=${S.fruit}&sort=name&page_size=500&page=${page}`);
+    const j = await getJSON(`/api/list?fruit=${f}&sort=name&page_size=500&page=${page}`);
     items.push(...j.items);
     if (page >= j.pages) break;
   }
-  S.items = items;
-  S.sample = sampleOf(S.fruit, items);
   // 초벌 헷갈림(ai_helper/draft/uncertainty.py 가 만든 것) — 없으면 빈 것(헷갈리는 순은 개수 차이만 본다)
-  try { S.unc = await getJSON(`/static/paint/unc/${S.fruit}.json`); } catch (e) { S.unc = {}; }
+  let unc, kinds, canon = null, canonIn = null;
+  try { unc = await getJSON(`/static/paint/unc/${f}.json`); } catch (e) { unc = {}; }
   // U02: 사진마다 «고침»/«확인만»(worklog 저장 줄) — 서버가 모르면(재시작 전) null 이라 예전처럼 «사람 확정 N장» 만
-  try { S.kinds = (await getJSON(`/api/worklog_kinds?fruit=${S.fruit}`)).by_stem || {}; } catch (e) { S.kinds = null; }
+  try { kinds = (await getJSON(`/api/worklog_kinds?fruit=${f}`)).by_stem || {}; } catch (e) { kinds = null; }
   // U03: 정본 manifest 에서 빠진 사진 이름(사유·AI 판정은 안 받는다) — manifest 가 없거나 서버가 모르면 null 이라 예전처럼 전부
-  try { const c = await getJSON(`/api/canon?fruit=${S.fruit}`); S.canon = c.available ? new Set(c.excluded) : null; S.canonIn = c.available && c.included ? new Set(c.included) : null; } catch (e) { S.canon = null; S.canonIn = null; }
+  try { const c = await getJSON(`/api/canon?fruit=${f}`); canon = c.available ? new Set(c.excluded) : null; canonIn = c.available && c.included ? new Set(c.included) : null; } catch (e) { /* null 그대로 */ }
+  if (S.fruit !== f) return;   // 261208: 기다리는 사이 과일을 또 바꿨다 — 늦게 온 옛 과일 목록으로 덮지 않는다
+  S.items = items; S.sample = sampleOf(f, items);
+  S.unc = unc; S.kinds = kinds; S.canon = canon; S.canonIn = canonIn;
   $("#canon-lbl").hidden = !S.canon;
   renderRule();
   renderList(keepStem);
@@ -919,17 +922,19 @@ async function applyCand(cd, val, g) {
     if (canPaint(L[i], val)) L[i] = val;
   }
   paintRect(cd.x0, cd.y0, cd.w, cd.h);
-  const n = S.undo.length;
+  const v = S.ver;   // 261208: 되돌리기 기록이 40개로 꽉 차면 길이가 안 늘어 «칠 안 함» 으로 잘못 봤다 — 칠 번호로 본다
   pushUndo(before, cd.x0, cd.y0, cd.x0 + cd.w, cd.y0 + cd.h);
-  return S.undo.length > n;
+  return S.ver !== v;
 }
 async function samClick(ix, iy) {
   if (S.samBusy) return;
-  const again = samLast && samLast.stem === S.stem && Math.abs(samLast.x - ix) + Math.abs(samLast.y - iy) <= 6;
+  // 261208: 그 뒤 다른 칠·되돌리기가 있었으면(칠 번호가 다르면) «다시 누름» 이 아니다 — 남의 편집을 undo 로 지웠다
+  const again = samLast && samLast.stem === S.stem && samLast.ver === S.ver && Math.abs(samLast.x - ix) + Math.abs(samLast.y - iy) <= 6;
   if (again) {
     if (samLast.applied) undo(true);          // ✨ 다음 후보로 바꾸기 — 사람의 되돌리기로 세지 않는다(C18)
     samLast.k = (samLast.k + 1) % samLast.cands.length;
     samLast.applied = await applyCand(samLast.cands[samLast.k], samLast.val, S.gen);
+    samLast.ver = S.ver;
     const cw = samLast.applied ? samLast.cands[samLast.k].warn || "" : "";
     say(`${samLast.k + 1}/${samLast.cands.length}번째 모양입니다. 또 누르면 다음 모양.${cw}`, cw ? "err" : undefined);
     return;
@@ -950,6 +955,7 @@ async function samClick(ix, iy) {
     samLast.applied = await applyCand(j.cands[0], val, g);
     if (stale(g)) return;
     if (S.fillNew) { S.lastNew = val; setCur(val); renderPalette(); }
+    samLast.ver = S.ver;
     const cw = samLast.applied ? j.cands[0].warn || "" : "";
     say(samLast.applied ? `${val}번으로 칠했습니다 (${j.sec}초). 모양이 이상하면 같은 자리를 다시 누르세요 — 후보 ${j.cands.length}개.${cw}`
       : "이미 다른 열매가 칠해진 곳이라 칠하지 않았습니다(«다른 열매 위에는 안 칠함» 켜짐).", cw ? "err" : undefined);
@@ -1470,11 +1476,13 @@ async function save() {
   let ev = (S.item && S.item.edit_ver) || "";
   const stemNow = S.stem, itemNow = S.item;
   const bump = (j) => { if (j && j.edit_ver) { ev = j.edit_ver; if (itemNow) itemNow.edit_ver = ev; } return j; };
+  let again = false;
   try {
     bump(await postJSON("/api/save", { ...base, action: "fixed", png: bin, note: "그림판 저장", base_ver: ev }));
-    await postJSON("/api/status", { ...base, status: "fixed", confirm: true, kind: "mask", note: "그림판 저장" });
     if (inst) bump(await postJSON("/api/save_instances", { ...base, png: inst, counts: {}, note: "그림판 저장", base_ver: ev }));
     bump(await postJSON("/api/boxes", { ...base, boxes, note: "그림판 저장(번호마다 상자 하나)", base_ver: ev }));
+    // 261208: «완료» 는 세 파일을 다 쓴 뒤에 찍는다 — 중간에 끊기면 ✓ 인데 번호·상자는 옛것인 사진이 남았다
+    await postJSON("/api/status", { ...base, status: "fixed", confirm: true, kind: "mask", note: "그림판 저장" });
     const later = S.ver !== ver;                   // 저장하는 사이 바뀐 칠은 «저장 안 됨» 으로 남긴다
     setDirty(later); PF.delete(`${S.fruit}|${S.stem}`);
     S.savedHash = hash;                            // 다음 저장은 이번에 저장한 칠과 비교한다(C04)
@@ -1487,9 +1495,17 @@ async function save() {
     say(`저장했습니다 — 열매 ${ids.length}개 · 상자 ${boxes.length}개.` + (!wlOk ? " 저장은 됐지만 작업 기록을 못 남겼습니다(다음 저장 때 다시 보냅니다)." : diff ? "" : " 고친 것이 없어 «확인만» 으로 기록했습니다.") + (later ? " 저장하는 사이 바뀐 칠은 아직 저장 안 됐습니다." : "") + (S.sus.length ? ` 한 번 볼 열매 ${S.sus.length}개(빨간 점선): ${sus}` : ""), "ok");
     return true;
   } catch (e) {
-    if (e.conflict) { say("저장 못 함 — 다른 사람이 먼저 저장했습니다. 새로 불러온 뒤 다시 하세요. (F5 새로고침 → 이 사진을 다시 열면 남이 저장한 것이 보입니다. 지금 칠한 것은 저장되지 않았습니다)", "err"); PF.delete(`${S.fruit}|${stemNow}`); return false; }
-    say("저장 실패: " + e.message, "err"); return false;
+    if (e.conflict) {
+      PF.delete(`${S.fruit}|${stemNow}`);
+      // 261208: 예전엔 F5 만 안내해 지금 칠을 버려야 했다 — 덮어쓸지 사람이 고른다
+      if (e.ver && itemNow && confirm("다른 사람이 이 사진을 먼저 저장했습니다.\n확인 = 내 칠로 덮어쓰기(남이 저장한 것은 사라집니다)\n취소 = 저장하지 않고 내 칠을 화면에 남겨 두기")) {
+        itemNow.edit_ver = e.ver; again = true;
+      } else {
+        say("저장 안 함 — 다른 사람이 먼저 저장했습니다. 지금 칠은 화면에 남아 있습니다(저장 안 됨). 남이 저장한 것을 보려면 이 사진을 다시 여세요.", "err"); return false;
+      }
+    } else { say("저장 실패: " + e.message, "err"); return false; }
   } finally { S.busy = false; }
+  return again ? save() : false;   // S.busy 가 풀린 뒤에 다시 저장(서버 지금 버전으로)
 }
 /* 목록 한 줄의 앞 표시(✓·✕·빈칸)만 바꾼다 — 빈칸 «　» 은 한 글자라 slice(2) 로 자르면 번호 첫 자리가 잘렸다 */
 function relabel(o, it) { o.textContent = itemMark(it) + o.textContent.replace(/^(✕ |✓ |! |　)/, ""); }
