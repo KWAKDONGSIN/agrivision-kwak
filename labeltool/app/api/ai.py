@@ -6,6 +6,7 @@
   도우미가 꺼져 있으면 503 과 사람 말 안내. 사진 경로는 여기서 정한다(화면이 경로를 보내지 않는다).
 - POST /api/sam_similar {fruit, stem, ex:{x0,y0,png}} → 도우미 /similar(C14 비슷한 열매 한꺼번에 찾기)의 후보를 그대로 돌려준다.
 - GET  /draft?fruit&stem → data/<fruit>/draft/<stem>.png (모델 초벌 번호 마스크, uint16) · 없으면 404.
+- GET  /draft?fruit&stem&kind=conf[&ver=draft_v3] → 같은 폴더의 <stem>.conf.json(열매별 신뢰도, 261202) · 없으면 404.
   &kind=gt → 원본 데이터셋의 열매별 정답 번호(복숭아·블루베리 instances_gt · 포도 instances_seed).
   초벌은 **화면에서 사람이 불러와 고쳐 저장해야** 라벨이 된다. 이 주소는 읽기만 한다.
 """
@@ -77,12 +78,36 @@ def register(app: Any, ctx: Any) -> None:
             p = os.path.join(data_dir, fruit, sub, stem + ".png")
             if not os.path.exists(p):
                 return err_json("이 사진에는 원본 정답 번호가 없습니다.", 404)
-        else:
-            # 새로 학습한 초벌(draft_v2, 포도·복숭아 정답 번호로 학습)이 있으면 그것, 없으면 첫 초벌(draft)
-            p = os.path.join(data_dir, fruit, "draft_v2", stem + ".png")
+        elif request.args.get("kind") == "conf":
+            # 261202 s7: 열매별 신뢰도 <stem>.conf.json — 초벌 PNG 와 **같은 폴더**의 것만 준다.
+            # ver(=X-Draft-Version 으로 받은 폴더 이름)를 주면 그 폴더, 없으면 PNG 와 같은 우선순위로 고른다.
+            ver = request.args.get("ver", "")
+            subs = (ver,) if ver in ("draft_v3", "draft_v2", "draft") else ("draft_v3", "draft_v2", "draft")
+            for sub in subs:
+                if os.path.exists(os.path.join(data_dir, fruit, sub, stem + ".png")):
+                    break
+            else:
+                return err_json("이 사진에는 모델 초벌이 없습니다.", 404)
+            p = os.path.join(data_dir, fruit, sub, stem + ".conf.json")
             if not os.path.exists(p):
-                p = os.path.join(data_dir, fruit, "draft", stem + ".png")
+                return err_json("신뢰도 정보 없음", 404)
+            with open(p, "rb") as f:
+                return Response(f.read(), mimetype="application/json",
+                                headers={"Cache-Control": "no-cache", "X-Draft-Version": sub})
+        elif request.args.get("kind") == "color":
+            # 2026-10-03: 색 초벌(복숭아) — 사람 칠 안에서 잎 색 화소만 뺀 번호 마스크. 메뉴에서 고를 때만 불러온다.
+            p = os.path.join(data_dir, fruit, "draft_color", stem + ".png")
+            if not os.path.exists(p):
+                return err_json("이 사진에는 색 초벌이 없습니다.", 404)
+        else:
+            # 초벌 우선순위: draft_v3(0930, 사과·복숭아만 채택) → draft_v2(포도·복숭아 정답 번호로 학습) → 첫 초벌(draft)
+            for sub in ("draft_v3", "draft_v2", "draft"):
+                p = os.path.join(data_dir, fruit, sub, stem + ".png")
+                if os.path.exists(p):
+                    break
             if not os.path.exists(p):
                 return err_json("이 사진에는 모델 초벌이 없습니다.", 404)
         with open(p, "rb") as f:
-            return Response(f.read(), mimetype="image/png", headers={"Cache-Control": "no-cache"})
+            # 261129 E11: 어느 초벌 폴더를 줬는지 알린다 — 그림판이 작업 기록(draft_version)에 적는다
+            return Response(f.read(), mimetype="image/png",
+                            headers={"Cache-Control": "no-cache", "X-Draft-Version": os.path.basename(os.path.dirname(p))})

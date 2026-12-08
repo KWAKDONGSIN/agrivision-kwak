@@ -15,6 +15,13 @@ const S = {
   ver: 0,                                          // 칠이 바뀐 횟수 — 저장하는 동안 또 바뀌었는지 본다(C22)
 };
 const UNDO_MAX = 40;
+/* 261129 E12: 파일럿 «원본에서 시작» — 주소에 ?pilot=1 을 붙이면 사진을 열 때 남이 저장한 수정본 대신 원본을 불러온다
+   («원본 다시 불러오기» 와 같은 길). 주소에 없으면 예전과 같다. */
+const PILOT = new URLSearchParams(location.search).get("pilot") === "1";
+/* 261129 E11: 실험 조건이 none(조건표가 있을 때만 생긴다)이면 모델 초벌을 쓰지 않는다 */
+const noDraft = () => !!(S.item && S.item.condition === "none");
+/* 261129 E11: 이 사진에 불러온 초벌 폴더를 모은다 → 저장 때 작업 기록 draft_version (여럿이면 +) */
+function noteDraft(v) { const s = new Set((S.draftVer || "").split("+").filter(Boolean)); s.add(v || "draft"); S.draftVer = [...s].join("+"); }
 
 /* ── 색: 번호마다 서로 잘 구별되는 색(황금각 색상환) ── */
 const LUT = new Uint32Array(65536);
@@ -51,12 +58,17 @@ async function getJSON(url) {
 async function postJSON(url, body) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.ok === false) throw new Error(j.error || j.msg || ("서버 오류 " + r.status));
+  if (!r.ok || j.ok === false) {
+    const err = new Error(j.error || j.msg || ("서버 오류 " + r.status));
+    err.conflict = r.status === 409 && !!j.conflict;   // 261202 s0-a: 남이 먼저 저장함
+    throw err;
+  }
   return j;
 }
-async function getBytes(url) {
+async function getBytes(url, meta) {
   const r = await fetch(url);
   if (!r.ok) return null;
+  if (meta) meta.draft = r.headers.get("X-Draft-Version") || "";   // 261129 E11: 어느 초벌 폴더였나
   return new Uint8Array(await r.arrayBuffer());
 }
 
@@ -111,15 +123,24 @@ function say(text, kind) {
 }
 
 /* ── 사진 목록 ── */
-const who = () => localStorage.getItem("who") || "";
+const NO_NAME = "익명";                        // 서버가 이름 없을 때 채우는 말 — 이름으로 치지 않는다(U01)
+const who = () => { const n = (localStorage.getItem("who") || "").trim(); return n === NO_NAME ? "" : n; };
 function askWho() {
   let n = prompt("작업자 이름을 적어 주세요 (저장 기록에 남습니다)", who());
-  if (n === null) return who();
+  if (n === null) return who();                  // 취소 = 적어 둔 이름 그대로(없으면 빈칸 → needWho 가 저장을 막는다)
   n = n.trim();
   if (/^ai/i.test(n)) { alert("«AI» 로 시작하는 이름은 쓸 수 없습니다."); return askWho(); }
+  if (!n || n === NO_NAME) return who();         // 빈칸·«익명» 은 이름이 아니다 — 적어 둔 이름을 지우지 않는다(U01)
   try { localStorage.setItem("who", n); } catch (e) { /* 개인 창 */ }
-  $("#who").textContent = "작업자: " + (n || "(이름 없음)");
+  $("#who").textContent = "작업자: " + n;
   return n;
+}
+/* 저장·빼기 전에 이름을 받는다. 취소하거나 비우면 «익명» 으로 저장되던 것(적대적 사용자 시험 U01)을 막는다 —
+   빈 이름을 돌려주면 부르는 쪽이 저장을 멈추고, Ctrl+Enter «저장하고 다음» 도 넘어가지 않는다 */
+function needWho() {
+  const by = who() || askWho();
+  if (!by) { alert("이름을 적어야 저장됩니다."); say("이름을 적어야 저장됩니다. 오른쪽 아래 «작업자» 칸을 눌러 이름을 적으세요.", "err"); }
+  return by;
 }
 
 async function loadFruits() {
@@ -130,11 +151,20 @@ async function loadFruits() {
   if (last && j.fruits.some((f) => f.fruit === last)) $("#fruit").value = last;
 }
 
+/* C07(지적7): 문자열이 있으면 ✓ 가 아니라 허용 상태로만 판정한다 — 내보내기와 같은 ok·fixed 만 ✓, 사진 exclude = ✕,
+   flag(문제 있음) = ! (완료 아님), unreviewed·번호만 exclude = 안 한 것. 진행률·표본·사람 확정 수가 모두 이 함수를 쓴다. */
+const OK_ST = ["ok", "fixed"];
 function itemMark(it) {
   if (it.confirmed === "exclude") return "✕ ";
-  if (it.confirmed || it.confirmed_instances) return "✓ ";
+  if (OK_ST.includes(it.confirmed)) return "✓ ";
+  if (it.confirmed === "flag") return "! ";
+  if (!it.confirmed || it.confirmed === "unreviewed") {
+    if (OK_ST.includes(it.confirmed_instances)) return "✓ ";
+    if (it.confirmed_instances === "flag") return "! ";
+  }
   return "　";
 }
+const itemDone = (it) => { const m = itemMark(it); return m === "✓ " || m === "✕ "; };
 async function loadList(keepStem) {
   S.fruit = $("#fruit").value;
   try { localStorage.setItem("paint.fruit", S.fruit); } catch (e) { /* 무시 */ }
@@ -148,6 +178,11 @@ async function loadList(keepStem) {
   S.sample = sampleOf(S.fruit, items);
   // 초벌 헷갈림(ai_helper/draft/uncertainty.py 가 만든 것) — 없으면 빈 것(헷갈리는 순은 개수 차이만 본다)
   try { S.unc = await getJSON(`/static/paint/unc/${S.fruit}.json`); } catch (e) { S.unc = {}; }
+  // U02: 사진마다 «고침»/«확인만»(worklog 저장 줄) — 서버가 모르면(재시작 전) null 이라 예전처럼 «사람 확정 N장» 만
+  try { S.kinds = (await getJSON(`/api/worklog_kinds?fruit=${S.fruit}`)).by_stem || {}; } catch (e) { S.kinds = null; }
+  // U03: 정본 manifest 에서 빠진 사진 이름(사유·AI 판정은 안 받는다) — manifest 가 없거나 서버가 모르면 null 이라 예전처럼 전부
+  try { const c = await getJSON(`/api/canon?fruit=${S.fruit}`); S.canon = c.available ? new Set(c.excluded) : null; S.canonIn = c.available && c.included ? new Set(c.included) : null; } catch (e) { S.canon = null; S.canonIn = null; }
+  $("#canon-lbl").hidden = !S.canon;
   renderRule();
   renderList(keepStem);
   loadExports();
@@ -186,35 +221,60 @@ function uncScore(it) {
   if (u && u.unc != null) parts.push(u.unc);
   return parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : -1;
 }
+/* U04 «촬영 순»: 이름 속 숫자 덩어리를 숫자로 읽어 비교한다(image1, image6, image11 … · 210629-t1-01 · Camera 3 Video (16)_1).
+   파일 이름이 날짜·영상·장면 번호를 담고 있어 이웃 장면이 붙어 나온다. 숫자가 같고 글자만 다르면(01 과 1) 글자 순. */
+function natCmp(a, b) {
+  const x = a.split(/(\d+)/), y = b.split(/(\d+)/);      // 홀수 칸 = 숫자 덩어리
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue;
+    if (i % 2) {   // C08: 긴 숫자(16자리 넘게)도 정확히 — 앞 0 뗀 길이가 짧으면 작은 수, 길이가 같으면 사전순
+      const p = x[i].replace(/^0+/, ""), q = y[i].replace(/^0+/, "");
+      if (p.length !== q.length) return p.length - q.length;
+      if (p !== q) return p < q ? -1 : 1;
+    }
+    return x[i] < y[i] ? -1 : 1;
+  }
+  return x.length - y.length;
+}
+/* U03: 정본(통합 데이터셋 manifest)에서 빠진 사진인가 — 목록에 흐린 글씨·«✕ 정본 제외», 진행률 분모에서 뺀다 */
+function outOfCanon(it) { return !!S.canon && (S.canon.has(it.stem) || canonUnknown(it)); }
+/* C06: manifest 에 아예 없는 사진 = «정본 확인 불가» — 정본으로 치지 않고(분모·«정본만 보기»에서 뺌) 제외와도 따로 보인다 */
+function canonUnknown(it) { return !!S.canon && !!S.canonIn && !S.canon.has(it.stem) && !S.canonIn.has(it.stem); }
 function renderList(keepStem) {
   const q = $("#q").value.trim().toLowerCase();
   const todo = $("#only-todo").checked, samp = $("#only-sample").checked, byUnc = $("#sort").value === "unc";
+  const canon = !!S.canon && $("#only-canon").checked;
   // 안 저장한 지금 사진은 조건에 안 맞아도 남긴다(C21) — 빠지면 첫 사진이 열려(openPhoto 는 dirty 를 안 봄) 칠한 것이 사라진다
   const keep = S.dirty ? S.stem : "";
-  let shown = S.items.filter((it) => it.stem === keep || ((!q || it.stem.toLowerCase().includes(q)) && (!todo || itemMark(it) === "　") && (!samp || S.sample.has(it.stem))));
+  let shown = S.items.filter((it) => it.stem === keep || ((!q || it.stem.toLowerCase().includes(q)) && (!todo || !itemDone(it)) && (!samp || S.sample.has(it.stem)) && (!canon || !outOfCanon(it))));
   const sc = new Map();
   if (byUnc) {
-    shown.forEach((it) => sc.set(it.stem, itemMark(it) === "　" ? uncScore(it) : -2));
+    shown.forEach((it) => sc.set(it.stem, !itemDone(it) ? uncScore(it) : -2));
     shown = shown.slice().sort((a, b) => sc.get(b.stem) - sc.get(a.stem) || (a.stem < b.stem ? -1 : 1));
-  }
+  } else if ($("#sort").value === "shot") shown = shown.slice().sort((a, b) => natCmp(a.stem, b.stem));
   const tag = (it) => sc.get(it.stem) >= 0 ? ` · 헷갈림 ${sc.get(it.stem).toFixed(2)}` : "";
   const done = S.items.filter((it) => itemMark(it) === "✓ ").length;
   const sel = $("#photo");
-  sel.innerHTML = shown.map((it, i) => `<option value="${it.stem}">${itemMark(it)}${i + 1}. ${it.stem}${tag(it)}</option>`).join("");
-  sel.title = `전체 ${S.items.length}장 · 저장함 ${done}장 · 지금 목록 ${shown.length}장`;
+  sel.innerHTML = shown.map((it, i) => outOfCanon(it)
+    ? `<option value="${it.stem}" class="noncanon">${itemMark(it)}${i + 1}. ${it.stem}${tag(it)} · ${canonUnknown(it) ? "? 정본 확인 불가" : "✕ 정본 제외"}</option>`
+    : `<option value="${it.stem}">${itemMark(it)}${i + 1}. ${it.stem}${tag(it)}</option>`).join("");
+  sel.title = `전체 ${S.items.length}장` + (S.canon ? ` (정본 ${S.items.length - S.items.filter(outOfCanon).length}장` + (S.items.some(canonUnknown) ? ` · 정본 확인 불가 ${S.items.filter(canonUnknown).length}장` : "") + ")" : "") + ` · 저장함 ${done}장 · 지금 목록 ${shown.length}장`;
   renderProgress();
   const want = keepStem && shown.some((it) => it.stem === keepStem) ? keepStem : (shown[0] || {}).stem;
   if (want) { sel.value = want; if (want !== S.stem || !S.L) openPhoto(want); }
-  else { clearPhoto(); say("조건에 맞는 사진이 없습니다. «이름 찾기» 칸을 비우거나 «안 한 것만»·«표본 100장만» 을 끄세요."); }
+  else { clearPhoto(); say("조건에 맞는 사진이 없습니다. «이름 찾기» 칸을 비우거나 «안 한 것만»·«표본 100장만»·«정본만 보기» 를 끄세요."); }
 }
 /* 보여 줄 사진이 없으면 그림판을 비운다 — 다른 과일의 사진이 남아 있으면 그 위에 칠하고 엉뚱한 곳에 저장하려 하게 된다 */
 function clearPhoto() {
   S.gen++;
-  Object.assign(S, { stem: "", L: null, img: null, undo: [], redo: [], idsCache: null, draftIds: new Set(), sim: null, sus: [], wl: null });
+  Object.assign(S, { stem: "", L: null, img: null, undo: [], redo: [], idsCache: null, draftIds: new Set(), sim: null, sus: [], wl: null, draftVer: "",
+    conf: null, susOn: false, susI: -1, reviewMode: "full" });   // 261202 s7
+  if (typeof renderSus === "function") renderSus();
   imgC.width = ovC.width = 0; world.style.width = world.style.height = "0px";
   centers = []; setDirty(false); drawHud();
   $("#t-name").textContent = "사진을 고르세요"; document.title = "라벨 그림판"; $("#swatches").innerHTML = ""; $("#count").textContent = "";
   $("#dupmenu").hidden = true;
+  presLeave();
 }
 
 /* ── 한 장 열기 ── */
@@ -262,7 +322,7 @@ function prefetchAround() {
   for (const k of PF.keys()) if (!want.has(k)) PF.delete(k);
   for (const [k, stem] of want) {
     if (PF.has(k)) continue;
-    const e = { t: Date.now(), p: loadBundle(S.fruit, stem, false) };
+    const e = { t: Date.now(), p: loadBundle(S.fruit, stem, PILOT) };   // 261129 E12: 파일럿이면 미리 받기도 원본
     e.p.catch(() => { if (PF.get(k) === e) PF.delete(k); });
     PF.set(k, e);
   }
@@ -273,21 +333,27 @@ async function openPhoto(stem, fromOriginal) {
   S.gen++;                                   // 이 값이 바뀌면 늦게 온 AI 답은 버린다(다른 사진에 붙지 않게)
   S.busy = S.opening = true; $("#loading").style.display = "block"; stage.setAttribute("aria-busy", "true");
   try {
+    const sameStem = stem === S.stem;          // 261128: 원본 다시 불러오기면 작업 시간을 이어 센다
     const f = S.fruit, key = `${f}|${stem}`, pf = !fromOriginal && PF.get(key);
     PF.delete(key);                          // 열고 나면 칠해서 바뀌므로 이 사진 항목은 남기지 않는다
     let b = null;
     if (pf && Date.now() - pf.t < PF_TTL) {
       const [item, got] = await Promise.all([getJSON(`/api/item?fruit=${f}&stem=${encodeURIComponent(stem)}`), pf.p.catch(() => null)]);
-      b = got && itemSig(got.item) === itemSig(item) ? { ...got, item } : await loadBundle(f, stem, false, item);
+      b = got && itemSig(got.item) === itemSig(item) ? { ...got, item } : await loadBundle(f, stem, PILOT, item);
       S.lastPrefetchHit = !!got && b.L === got.L;  // 시험용: 미리 받은 것을 썼나
     } else S.lastPrefetchHit = false;
-    if (!b) b = await loadBundle(f, stem, fromOriginal);
+    if (!b) b = await loadBundle(f, stem, fromOriginal || PILOT);   // 261129 E12: 파일럿이면 처음부터 원본
     const { item, img, L } = b, W = item.width, H = item.height;
-    Object.assign(S, { stem, W, H, L, img, undo: [], redo: [], item, draftIds: new Set(), gen: S.gen + 1, sim: null, sus: [] });
+    Object.assign(S, { stem, W, H, L, img, undo: [], redo: [], item, draftIds: new Set(), gen: S.gen + 1, sim: null, sus: [],
+      draftVer: fromOriginal && sameStem ? S.draftVer : "",   // 261129 E11: 원본 다시 불러오기는 기록을 이어 가므로 초벌 기록도 잇는다
+      conf: null, susOn: false, susI: -1,                      // 261202 s7: 신뢰도는 초벌을 불러온 뒤에만
+      reviewMode: fromOriginal && sameStem ? S.reviewMode : "full" });
+    renderSus();
     if (S.tool === "sam") setTool("sam");     // 앞 사진의 «비슷한 열매» 단추를 지운다
     S.lastNew = maxId();
     S.cur = S.lastNew + 1;                       // 붓은 «새 열매» 색으로 시작한다
-    computeCenters(); wlReset(centers.length);
+    computeCenters(); if (!(fromOriginal && sameStem && S.wl)) wlReset(centers.length);
+    S.savedHash = fromOriginal ? null : labelHash();   // C04: 원본 다시 불러오기는 저장된 칠과 다르다고 본다(첫 저장 = 고침)
     imgC.width = ovC.width = W; imgC.height = ovC.height = H;
     imgC.getContext("2d").drawImage(img, 0, 0);
     ovData = ovX.createImageData(W, H); ovU32 = new Uint32Array(ovData.data.buffer);
@@ -303,8 +369,10 @@ async function openPhoto(stem, fromOriginal) {
     say(it.confirmed === "exclude" ? "이 사진은 «빼기» 로 표시돼 있습니다. (파일 → 빼기 취소)" :
       fromOriginal ? "원본을 다시 불러왔습니다. 저장해야 반영됩니다." :
       notRep ? `닮은 사진 묶음의 대표가 아닙니다(대표 ${item.dup_rep}). 위 «🔁 닮은 사진» 에서 «대표만 남기기» 를 누르세요.` :
+      PILOT ? `${stem} 을(를) 원본에서 열었습니다(파일럿 — 남이 저장한 수정본은 안 불러옴).` :
       `${stem} 을(를) 열었습니다. 색 하나 = 열매 하나입니다.`, it.confirmed === "exclude" ? "err" : "");
     setTimeout(prefetchAround, 100);            // 이 사진이 먼저 그려지게 조금 뒤에
+    presPing();                                 // 같은 사진을 먼저 연 사람이 있나(T04)
   } catch (e) {
     say("열기 실패: " + e.message, "err");
   } finally {
@@ -344,32 +412,37 @@ function paintRect(x0, y0, w, h) {
 }
 function applyView() {
   world.style.transform = `translate(${S.ox}px,${S.oy}px) scale(${S.z})`;
-  $("#zpct").textContent = Math.round(S.z * 100) + "%";
+  // 글자·단추는 바뀔 때만 쓴다(T02) — 끌 때마다 다시 쓰면 파이어폭스가 drawHud 에서 배치를 새로 계산해 한 번에 11ms 걸렸다
+  const zp = $("#zpct"), zt = Math.round(S.z * 100) + "%";
+  if (zp.textContent !== zt) zp.textContent = zt;
   const show = S.showColor && !S.peek;         // peek = ` 키를 누르고 있는 동안
   ovC.style.opacity = show ? S.alpha : 0;
   const ob = document.querySelector("#orig");
-  if (ob) { ob.classList.toggle("on", !show); ob.setAttribute("aria-pressed", String(!show)); ob.textContent = show ? "👁 원본 보기" : "🎨 색 다시 보기"; }
+  if (ob && ob.getAttribute("aria-pressed") !== String(!show)) { ob.classList.toggle("on", !show); ob.setAttribute("aria-pressed", String(!show)); ob.textContent = show ? "👁 원본 보기" : "🎨 색 다시 보기"; }
   drawHud();
 }
 /* 확대·옮기기는 «목표» 로 부드럽게 다가간다(약 0.15초). 목표가 없으면 지금 값이 목표다.
-   연달아 휠을 굴리면 목표에 이어서 쌓이므로 빨리 굴려도 끊기지 않는다. */
+   T02: 도는 중에 또 누르면 목표만 옮기고 시간을 새로 시작하지 않는다 — 매 프레임 남은 거리의 일정 비율씩 다가가므로
+   빨리 연달아 눌러도 속도가 끊기거나 출렁이지 않는다(전엔 누를 때마다 0.15초 ease-out 을 새로 시작). */
 let anim = null;
 function viewTarget() { return anim ? anim.to : { z: S.z, ox: S.ox, oy: S.oy }; }
 function stopAnim() { if (anim) { cancelAnimationFrame(anim.raf); anim = null; } }
+function finishAnim() { if (anim) { const to = anim.to; stopAnim(); Object.assign(S, to); applyView(); } }   // 가던 확대를 목표로 바로 끝낸다
 function animateTo(to, smooth) {
-  stopAnim();
-  if (!smooth || matchMedia("(prefers-reduced-motion: reduce)").matches) { Object.assign(S, to); applyView(); return; }
-  const from = { z: S.z, ox: S.ox, oy: S.oy }, t0 = performance.now(), dur = 150;
-  anim = { to };
-  const step = (now) => {
-    const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);      // 끝에서 천천히 멈춤
+  if (!smooth || matchMedia("(prefers-reduced-motion: reduce)").matches) { stopAnim(); Object.assign(S, to); applyView(); return; }
+  if (anim) { anim.to = to; return; }
+  anim = { to, last: performance.now() };
+  const step = () => {
+    const now = performance.now(), a = 1 - Math.exp(-Math.max(0, now - anim.last) / 35), to = anim.to;   // 35ms 마다 남은 거리의 63%
+    anim.last = now;
     // 확대율은 곱셈으로 섞어야 가까이 갈수록 속도가 고르다
-    const z = from.z * Math.pow(to.z / from.z, e);
+    const z = S.z * Math.pow(to.z / S.z, a);
     // 화면에서 한 점이 제자리에 머물도록 ox 는 확대율에 맞춰 섞는다
-    const k = to.z === from.z ? e : (z - from.z) / (to.z - from.z);
-    S.z = z; S.ox = from.ox + (to.ox - from.ox) * k; S.oy = from.oy + (to.oy - from.oy) * k;
+    const k = Math.abs(to.z - S.z) > 1e-9 ? (z - S.z) / (to.z - S.z) : a;
+    S.z = z; S.ox += (to.ox - S.ox) * k; S.oy += (to.oy - S.oy) * k;
+    if (Math.abs(Math.log(to.z / S.z)) < 0.003 && Math.abs(to.ox - S.ox) < 0.5 && Math.abs(to.oy - S.oy) < 0.5) { Object.assign(S, to); anim = null; }
+    else anim.raf = requestAnimationFrame(step);
     applyView();
-    if (t < 1) anim.raf = requestAnimationFrame(step); else anim = null;
   };
   anim.raf = requestAnimationFrame(step);
 }
@@ -378,12 +451,13 @@ function fitView() {
   return { z, ox: (r.width - S.W * z) / 2, oy: (r.height - S.H * z) / 2 };
 }
 function fit(smooth) { animateTo(fitView(), smooth); }
-function zoomAt(sx, sy, k) {
+function zoomAt(sx, sy, k, smooth = true) {
+  if (!smooth) stopAnim();                       // 휠(바로 반영)은 «지금 보이는 값» 기준 — 가던 확대 목표에 얹으면 한 프레임에 48% 튀었다(T02)
   const t = viewTarget(), nz = Math.max(0.05, Math.min(40, t.z * k));
-  animateTo({ z: nz, ox: sx - (sx - t.ox) * nz / t.z, oy: sy - (sy - t.oy) * nz / t.z }, true);
+  animateTo({ z: nz, ox: sx - (sx - t.ox) * nz / t.z, oy: sy - (sy - t.oy) * nz / t.z }, smooth);
 }
 /* 화면 가운데를 기준으로 확대·축소(단추·+/- 키) */
-function zoomCenter(k) { const r = stage.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, k); }
+function zoomCenter(k, smooth = true) { const r = stage.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, k, smooth); }
 
 /* 번호 글자·붓 동그라미·올가미 선 — 화면 크기 캔버스에 그린다 */
 let centers = [], mouse = null, lassoPts = null;
@@ -480,6 +554,23 @@ function drawHud() {
     }
     hudX.setLineDash([]); hudX.strokeStyle = "#000";
   }
+  if (S.susOn && S.showColor && !S.peek) {           // 261202 s7: 의심 열매(신뢰도 < 기준) — 주황 점선, 지금 것은 깜빡임
+    const list = confSuspects(), cur = list[S.susI];
+    hudX.setLineDash([3, 3]); hudX.lineWidth = 2; hudX.strokeStyle = "#ff9900";
+    for (const { v } of list) {
+      if (cur && v === cur.v) continue;
+      hudX.beginPath(); hudX.arc(S.ox + CX[v] / CN[v] * S.z, S.oy + CY[v] / CN[v] * S.z, Math.max(10, Math.sqrt(CN[v] / Math.PI) * S.z + 7), 0, Math.PI * 2);
+      hudX.stroke();
+    }
+    hudX.setLineDash([]);
+    if (cur && S.susBlink) {
+      const v = cur.v;
+      hudX.lineWidth = 4; hudX.strokeStyle = "#ff9900";
+      hudX.beginPath(); hudX.arc(S.ox + CX[v] / CN[v] * S.z, S.oy + CY[v] / CN[v] * S.z, Math.max(14, Math.sqrt(CN[v] / Math.PI) * S.z + 10), 0, Math.PI * 2);
+      hudX.stroke();
+    }
+    hudX.lineWidth = 3; hudX.strokeStyle = "#000";
+  }
   if (S.showCrop) {                              // 512 크롭(녹취 08-10 G42): AI 가 한 번에 보는 크기. 학습은 아무 자리, 평가는 이 가운데 자리
     const cw = Math.min(CROP, S.W), ch = Math.min(CROP, S.H);
     const x = S.ox + Math.floor((S.W - cw) / 2) * S.z, y = S.oy + Math.floor((S.H - ch) / 2) * S.z;
@@ -489,7 +580,7 @@ function drawHud() {
     hudX.strokeText(`${CROP}×${CROP}`, x + 2, y - 2); hudX.fillText(`${CROP}×${CROP}`, x + 2, y - 2);
     hudX.fillStyle = "#fff";
   }
-  if (S.sim && simC) {                           // C14 비슷한 열매 후보(노란 테두리) — 화면에 보이는 부분만 옮겨 그린다
+  if (S.sim && simC && S.showColor && !S.peek) {   // 261128: 원본 보기(V)·` 일 때는 후보 칠도 숨긴다                           // C14 비슷한 열매 후보(노란 테두리) — 화면에 보이는 부분만 옮겨 그린다
     const sx0 = Math.max(0, Math.floor(-S.ox / S.z)), sy0 = Math.max(0, Math.floor(-S.oy / S.z));
     const sx1 = Math.min(S.W, Math.ceil((hud.width - S.ox) / S.z)), sy1 = Math.min(S.H, Math.ceil((hud.height - S.oy) / S.z));
     if (sx1 > sx0 && sy1 > sy0) {
@@ -559,18 +650,77 @@ function setDirty(d) {
    edits = 칠이 실제로 바뀐 동작 수(붓 한 번·채우기·✨ 하나…), sam = ✨ 도우미 부른 수. 저장하면 0 부터 다시 센다(두 번째 저장은 더 한 일만). */
 const WL_IDLE = 60e3;
 function wlReset(n) { const t = Date.now(); S.wl = { t0: t, last: t, active: 0, edits: 0, undos: 0, redos: 0, sam: 0, n0: n }; }
+/* 0929 C04: «고침/확인만» 은 동작 횟수가 아니라 «마지막 저장(또는 연 때) 칠과 다른가» 로 가른다 — Ctrl+Z 로 바꾼 저장도 고침 */
+function labelHash() { const L = S.L; let h = 2166136261 ^ L.length; for (let i = 0; i < L.length; i++) h = Math.imul(h ^ L[i], 16777619); return h >>> 0; }
+function wlSnap() { return S.wl && { ...S.wl, at: Date.now(), obj: S.wl }; }   // save() 가 칠을 고정하는 순간의 작업 기록 숫자
 function wlTick() { if (!S.wl) return; const t = Date.now(); S.wl.active += Math.min(t - S.wl.last, WL_IDLE); S.wl.last = t; }
-function wlSend(action, base, n) {
-  const w = S.wl; if (!w) return;
-  const body = { ...base, action, active_s: w.active / 1e3, wall_s: (Date.now() - w.t0) / 1e3, edits: w.edits, undos: w.undos,
-    redos: w.redos, sam: w.sam, n_open: w.n0, n_save: n };
+/* 0929 C05: 기록을 기다려 성공/실패를 돌려준다(true = 이번 기록이 서버에 남음). 못 보낸 기록은 S.wlPending 에 두었다가
+   다음 저장·빼기 때 같이 다시 보낸다 — 기록마다 id 가 있어 서버에 이미 닿았던 것은 한 번만 적힌다. 사진이 다를 수 있어 숫자를 합치지 않고 줄마다 보낸다 */
+async function wlSend(action, base, n, snap, changed) {
+  const w = snap || S.wl; if (!w) return true;
+  const body = { ...base, action, id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10),
+    active_s: w.active / 1e3, wall_s: ((snap ? snap.at : Date.now()) - w.t0) / 1e3, edits: w.edits, undos: w.undos,
+    redos: w.redos, sam: w.sam, n_open: w.n0, n_save: n, draft_version: S.draftVer || "none",   // 261129 E11
+    review_mode: S.reviewMode === "suspect_only" ? "suspect_only" : "full" };                  // 261202 s7
+  if (changed !== undefined) body.changed = !!changed;   // C04: 서버는 이 값으로 고침/확인만을 가른다
   S.lastWork = body;                               // 시험용
-  postJSON("/api/worklog", body).catch(() => {});   // 기록이 안 돼도 저장은 이미 끝났다 — 사람에게 알리지 않는다
-  wlReset(n);
+  // C04: 스냅숏 뒤(저장을 기다리는 사이 ✨·초벌)에 한 일은 빼지 않고 다음 기록으로 남긴다
+  if (!snap) wlReset(n);
+  else if (S.wl === snap.obj) { for (const k of ["active", "edits", "undos", "redos", "sam"]) S.wl[k] -= snap[k]; S.wl.t0 = snap.at; S.wl.n0 = n; }
+  const q = S.wlPending || (S.wlPending = []);
+  q.push(body); if (q.length > 50) q.shift();      // 서버가 오래 죽어 있어도 끝없이 쌓이지 않게
+  for (const b of q.slice()) {
+    try { await postJSON("/api/worklog", b); } catch (e) { continue; }
+    q.splice(q.indexOf(b), 1);
+    // 서버에 남은 저장 기록만 «고침/확인만» 에 센다 — 앞서 한 번 «고침» 이면 계속 «고침»(U02)
+    if (b.action === "save" && S.kinds && b.fruit === S.fruit) S.kinds[b.stem] = (b.changed !== undefined ? b.changed : b.edits) || S.kinds[b.stem] === "edit" ? "edit" : "confirm_only";
+  }
+  return !q.includes(body);
 }
 for (const ev of ["pointerdown", "pointerup", "keydown", "wheel"]) document.addEventListener(ev, wlTick, { capture: true, passive: true });
 // 누른 채 끄는 동안(붓·올가미·옮기기)도 활동이다(C25) — 안 세면 60초 넘게 끈 붓질이 60초로 잘렸다. 100ms 에 한 번만 세도 간격은 다음 tick 이 다 더하므로 빠지는 시간이 없다
 document.addEventListener("pointermove", (e) => { if (e.buttons && S.wl && Date.now() - S.wl.last >= 100) wlTick(); }, { capture: true, passive: true });
+
+/* ── 같은 사진 동시 편집 알림(T04): 사진을 열어 두는 동안 20초마다 서버(/api/presence)에 알리고,
+   나보다 먼저 이 사진을 연 창이 있으면 위에 주황 띠를 띄운다. 알림만 한다 — 저장은 막지 않는다(나중에 저장한 쪽이 남는다).
+   창마다 CID 로 구분(같은 이름으로 창 두 개도 따로). 서버가 이 기능을 모르면(404, 재시작 전) 조용히 끈다. */
+const PRES_MS = 20e3, CID = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+let presOff = false, presT = 0;
+function presShow(others) {
+  const b = $("#presence"), o = others[0];
+  let t = "";
+  if (o) {
+    const name = o.who && o.who === who() ? `같은 이름(${o.who})으로 연 다른 창` : `${o.who || "이름 없는 작업자"} 님` + (others.length > 1 ? ` 외 ${others.length - 1}명` : "");
+    t = `⚠ ${name}이 이 사진을 편집 중입니다(${o.open_s < 60 ? "방금" : Math.round(o.open_s / 60) + "분 전부터"} 열어 둠). ` +
+      "둘 다 저장하면 나중에 저장한 쪽만 남습니다 — 저장은 막지 않습니다.";
+  }
+  if (b.textContent === t) return;
+  b.textContent = t; b.title = t; b.hidden = !t;
+  drawHud();                                       // 띠가 생기거나 없어지면 그림 칸 높이가 바뀐다
+}
+async function presPing() {
+  clearTimeout(presT); presT = 0;
+  if (presOff) return;
+  if (!S.L || !S.stem) return presShow([]);
+  const f = S.fruit, stem = S.stem;
+  presT = setTimeout(presPing, PRES_MS);
+  try {
+    const r = await fetch("/api/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cid: CID, fruit: f, stem, who: who() }) });
+    if (r.status === 404) { presOff = true; clearTimeout(presT); presT = 0; return presShow([]); }
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok && f === S.fruit && stem === S.stem) presShow(j.others || []);   // 그새 다른 사진으로 갔으면 버린다
+  } catch (e) { /* 네트워크가 잠깐 끊김 — 다음 차례에 다시 */ }
+}
+function presLeave(beacon) {
+  clearTimeout(presT); presT = 0; presShow([]);
+  if (presOff) return;
+  const body = JSON.stringify({ cid: CID, leave: true });
+  if (beacon && navigator.sendBeacon) navigator.sendBeacon("/api/presence", new Blob([body], { type: "application/json" }));
+  else fetch("/api/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
+}
+window.addEventListener("pagehide", () => presLeave(true));
+window.addEventListener("pageshow", (e) => { if (e.persisted) presPing(); });                 // 뒤로 가기로 되살아난 창
+document.addEventListener("visibilitychange", () => { if (!document.hidden) presPing(); });  // 숨은 탭은 타이머가 늦어지므로 돌아오면 바로
 
 /* ── 칠하기 동작 ── */
 function canPaint(v, val) { return !S.protect || val === 0 || v === 0 || v === HOLE || v === val; }
@@ -631,6 +781,71 @@ function eraseId(x, y) {
 }
 
 /* 올가미: 그린 테두리 안을 val 로 */
+/* ── 자동 올가미(자석 올가미, live-wire): 클릭한 점 사이를 사진의 색 경계(밝기 변화가 큰 곳)를 따라 붙는 최단 경로로 잇는다 ── */
+let mag = null, magPtr = null, magRaf = 0;
+function magReset() { mag = null; magPtr = null; lassoPts = null; }
+function magGrad(x0, y0, w, h) {         // 창 안 화소마다 경계 세기(0~1) — 색 세 채널의 Sobel 크기
+  const a = imgC.getContext("2d").getImageData(x0, y0, w, h).data, g = new Float32Array(w * h);
+  const lum = (i) => a[i * 4] * 0.299 + a[i * 4 + 1] * 0.587 + a[i * 4 + 2] * 0.114;
+  let mx = 1e-6;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const gx = lum(i - w + 1) + 2 * lum(i + 1) + lum(i + w + 1) - lum(i - w - 1) - 2 * lum(i - 1) - lum(i + w - 1);
+    const gy = lum(i + w - 1) + 2 * lum(i + w) + lum(i + w + 1) - lum(i - w - 1) - 2 * lum(i - w) - lum(i - w + 1);
+    const v = Math.hypot(gx, gy); g[i] = v; if (v > mx) mx = v;
+  }
+  for (let i = 0; i < g.length; i++) g[i] = Math.min(1, g[i] / (mx * 0.6));    // 센 경계 60% 만 돼도 1 로 본다
+  return g;
+}
+function magPath(a, b) {                  // a→b 최소 비용 경로(Dijkstra). 두 점 둘레 창 안에서만 찾는다.
+  const M = 40, x0 = Math.max(0, Math.min(a[0], b[0]) - M), y0 = Math.max(0, Math.min(a[1], b[1]) - M);
+  const x1 = Math.min(S.W, Math.max(a[0], b[0]) + M + 1), y1 = Math.min(S.H, Math.max(a[1], b[1]) + M + 1), w = x1 - x0, h = y1 - y0;
+  if (w * h > 700000) return [a, b];                                  // 창이 너무 크면 곧은 선(느려짐 방지)
+  const g = magGrad(x0, y0, w, h), cost = new Float32Array(w * h).fill(Infinity), prev = new Int32Array(w * h).fill(-1);
+  const s = (a[1] - y0) * w + (a[0] - x0), t = (b[1] - y0) * w + (b[0] - x0);
+  const heap = [[0, s]]; cost[s] = 0;
+  const push = (it) => { heap.push(it); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  while (heap.length) {
+    const [c, u] = pop(); if (c > cost[u]) continue; if (u === t) break;
+    const ux = u % w, uy = (u / w) | 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue; const vx = ux + dx, vy = uy + dy; if (vx < 0 || vy < 0 || vx >= w || vy >= h) continue;
+      const v = vy * w + vx, nc = c + (dx && dy ? 1.414 : 1) * (0.05 + (1 - g[v]));   // 경계일수록 싸다
+      if (nc < cost[v]) { cost[v] = nc; prev[v] = u; push([nc, v]); }
+    }
+  }
+  if (prev[t] < 0 && s !== t) return [a, b];
+  const out = []; for (let u = t; u >= 0; u = prev[u]) { out.push([x0 + (u % w), y0 + ((u / w) | 0)]); if (u === s) break; }
+  return out.reverse();
+}
+function magShow() {
+  lassoPts = mag.done.slice(); if (mag.live) lassoPts = lassoPts.concat(mag.live); lassoPts.erase = mag.erase; drawHud();
+}
+function magDown(e, p, right) {
+  const x = Math.max(0, Math.min(S.W - 1, Math.floor(p.x))), y = Math.max(0, Math.min(S.H - 1, Math.floor(p.y)));
+  if (!mag) { mag = { anchors: [[x, y]], segs: [], done: [[x, y]], live: null, erase: right }; magShow(); say("테두리를 따라 클릭하세요. 처음 점 근처를 누르거나 Enter 로 닫습니다."); return; }
+  const f = mag.anchors[0], near = Math.hypot(f[0] - x, f[1] - y) * S.z < 12;
+  if (mag.anchors.length >= 2 && (near || e.detail >= 2)) return magClose();
+  const seg = magPath(mag.anchors[mag.anchors.length - 1], [x, y]);
+  mag.segs.push(seg); mag.anchors.push([x, y]); mag.done = mag.done.concat(seg.slice(1)); mag.live = null; magShow();
+}
+function magMove(p) {
+  magPtr = [Math.max(0, Math.min(S.W - 1, Math.floor(p.x))), Math.max(0, Math.min(S.H - 1, Math.floor(p.y)))];
+  if (magRaf) return;
+  magRaf = requestAnimationFrame(() => { magRaf = 0; if (!mag) return; mag.live = magPath(mag.anchors[mag.anchors.length - 1], magPtr).slice(1); magShow(); });
+}
+function magUndo() {
+  if (!mag) return; if (mag.anchors.length <= 1) { magReset(); drawHud(); return; }
+  mag.anchors.pop(); mag.segs.pop(); mag.done = [mag.anchors[0]].concat(...mag.segs.map((s) => s.slice(1))); mag.live = null; magShow();
+}
+function magClose() {
+  if (!mag || mag.anchors.length < 3) { say("점을 세 개 이상 찍어 주세요."); return; }
+  const closing = magPath(mag.anchors[mag.anchors.length - 1], mag.anchors[0]);
+  const pts = mag.done.concat(closing.slice(1)), erase = mag.erase;
+  magReset(); fillPolygon(pts, erase ? 0 : S.cur); drawHud();
+}
+
 function fillPolygon(pts, val) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
@@ -901,18 +1116,19 @@ function simAccept() {
 }
 
 /* 모델 초벌: 미리 만든 번호 마스크(/draft)를 불러온다 — add = 빈 자리의 열매만 더하기, 아니면 전부 바꾸기 */
-async function loadDraft(add) {
+async function loadDraft(add, kind) {
   if (!S.L || waitBusy()) return;
-  const g = S.gen;
-  const b = await getBytes(`/draft?fruit=${S.fruit}&stem=${encodeURIComponent(S.stem)}`);
+  if (noDraft()) return say("이 사진은 실험 조건 «초벌 없음» 이라 모델 초벌을 쓰지 않습니다.", "err");   // 261129 E11
+  const g = S.gen, meta = {};
+  const b = await getBytes(`/draft?fruit=${S.fruit}&stem=${encodeURIComponent(S.stem)}${kind === "color" ? "&kind=color" : ""}`, meta);
   if (stale(g)) return;
-  if (!b) return say("이 사진에는 모델 초벌이 아직 없습니다.", "err");
+  if (!b) return say(kind === "color" ? "이 사진에는 색 초벌이 없습니다(복숭아만 있습니다)." : "이 사진에는 모델 초벌이 아직 없습니다.", "err");
   const D0 = (await decodeGrayPng(b)).data;
   if (stale(g)) return;
   const D = D0, L = S.L, before = snapshot();
   if (!S.draftIds) S.draftIds = new Set();
   if (D.length !== L.length) return say("초벌 크기가 사진과 다릅니다.", "err");
-  let added = 0;
+  let added = 0, map = null;
   if (!add) {
     for (let i = 0; i < L.length; i++) L[i] = D[i];
     S.draftIds = new Set(idsNow().ids);
@@ -920,23 +1136,26 @@ async function loadDraft(add) {
   } else {
     const tot = new Uint32Array(65536), ov = new Uint32Array(65536);
     for (let i = 0; i < L.length; i++) { const d = D[i]; if (d) { tot[d]++; if (L[i]) ov[d]++; } }
-    const map = new Uint16Array(65536); let next = Math.max(maxId(), S.lastNew);
+    map = new Uint16Array(65536); let next = Math.max(maxId(), S.lastNew);
     for (let d = 1; d < 65535; d++) if (tot[d] && ov[d] < 0.3 * tot[d]) { map[d] = ++next; added++; S.draftIds.add(next); }
     for (let i = 0; i < L.length; i++) { const m = map[D[i]]; if (m && !L[i]) L[i] = m; }
     S.lastNew = next;
   }
   paintRect(0, 0, S.W, S.H); pushUndo(before, 0, 0, S.W, S.H);
+  noteDraft(meta.draft || (kind === "color" ? "draft_color" : "draft"));   // 261129 E11
   computeCenters(); drawHud();
+  if (kind !== "color") await loadConf(g, meta.draft, add, map);   // 261202 s7: 열매별 신뢰도(있으면)
   say(add ? `모델 초벌에서 빠진 열매 ${added}개를 더했습니다(노란 동그라미). 틀린 건 오른쪽 클릭(채우기통·✨)으로 지운 뒤 저장하세요.`
-    : `모델 초벌로 바꿨습니다(열매 ${added}개). 확인하고 고친 뒤 저장하세요. Ctrl+Z 로 되돌릴 수 있습니다.`, "ok");
+    : `${kind === "color" ? "색 초벌" : "모델 초벌"}로 바꿨습니다(열매 ${added}개). 확인하고 고친 뒤 저장하세요. Ctrl+Z 로 되돌릴 수 있습니다.`, "ok");
 }
 
 /* 번호만 다시 나누기: 칠한 모양(마스크)은 그대로 두고, 번호를 원본 정답(kind=gt) 또는 모델 초벌로 나눈다.
    참고 번호가 없는 칠한 자리는 원래 번호(회색은 회색)를 그대로 둔다. 번호는 1부터 다시 매긴다. */
 async function splitBy(kind) {
   if (!S.L || waitBusy()) return;
-  const g = S.gen;
-  const b = await getBytes(`/draft?fruit=${S.fruit}&stem=${encodeURIComponent(S.stem)}${kind === "gt" ? "&kind=gt" : ""}`);
+  if (kind !== "gt" && noDraft()) return say("이 사진은 실험 조건 «초벌 없음» 이라 모델 초벌을 쓰지 않습니다.", "err");   // 261129 E11
+  const g = S.gen, meta = {};
+  const b = await getBytes(`/draft?fruit=${S.fruit}&stem=${encodeURIComponent(S.stem)}${kind === "gt" ? "&kind=gt" : ""}`, meta);
   if (stale(g)) return;
   if (!b) return say(kind === "gt" ? "이 사진에는 원본 정답 번호가 없습니다(사과는 원래 정답 번호가 기본)." : "이 사진에는 모델 초벌이 없습니다.", "err");
   const D = (await decodeGrayPng(b)).data;
@@ -978,6 +1197,7 @@ async function splitBy(kind) {
   }
   for (const i of small) L[i] = HOLE;                        // 어디에도 안 닿는 작은 점은 «번호 없음»(마스크는 유지)
   S.lastNew = next; S.draftIds = new Set();
+  if (kind !== "gt") noteDraft(meta.draft || "draft");   // 261129 E11: 번호를 초벌로 나눈 것도 초벌을 본 것
   paintRect(0, 0, S.W, S.H); pushUndo(before, 0, 0, S.W, S.H);
   say(`번호를 ${kind === "gt" ? "원본 정답" : "모델 초벌"} 기준으로 다시 나눴습니다 — 열매 ${idsNow().ids.length}개(칠한 모양은 그대로). 확인 뒤 저장하세요.`, "ok");
 }
@@ -1002,7 +1222,7 @@ function setCur(v) {
   $("#cur-txt").textContent = v ? v + "번" : "지우기";
   document.querySelectorAll(".sw[data-id]").forEach((e) => { const on = +e.dataset.id === v; e.classList.toggle("on", on); e.setAttribute("aria-pressed", on); });
 }
-const HOLE_TIP = "원본에 칠해져 있지만 번호가 없는 곳. 채우기통으로 누르면 번호가 붙습니다";
+const HOLE_TIP = "번호 안 붙은 칠(회색 ? 칸) = 원본에 칠해져 있지만 열매 번호가 없는 곳. 채우기통으로 누르면 번호가 붙습니다";
 function renderPalette() {
   const { ids, hole } = S.idsCache || idsNow();
   const box = $("#swatches");
@@ -1018,14 +1238,18 @@ function renderPalette() {
 }
 function renderCount() {
   const { ids, hole } = S.idsCache || idsNow();
-  $("#count").textContent = `열매 ${ids.length}개` + (hole ? " · 회색(번호 없음) 있음" : "");
+  $("#count").textContent = `열매 ${ids.length}개` + (hole ? " · 번호 안 붙은 칠 있음" : "");   // U05 쉬운 말
+  $("#count").title = hole ? HOLE_TIP : "";
 }
-/* 진행: 이 과일에서 저장(✓)·뺌(✕)한 사진 수 + 카운팅 표본 중 저장(✓)한 수(뺀 사진은 개수 정답이 아니므로 따로) */
+/* 진행: 이 과일에서 저장(✓)·뺌(✕)한 사진 수 + 카운팅 표본 중 저장(✓)한 수(뺀 사진은 개수 정답이 아니므로 따로)
+   U03: 정본 manifest 가 있으면 분모·분자 모두 정본 사진만(정본에서 빠진 사진은 할 일이 아니다). 표본 100장은 그대로 */
 function renderProgress() {
-  const n = S.items.length, done = S.items.filter((it) => itemMark(it) !== "　").length;
+  const base = S.items.filter((it) => !outOfCanon(it));
+  const n = base.length, done = base.filter(itemDone).length;
   const sm = S.items.filter((it) => S.sample && S.sample.has(it.stem));
   const sOk = sm.filter((it) => itemMark(it) === "✓ ").length, sEx = sm.filter((it) => itemMark(it) === "✕ ").length;
-  $("#prog").textContent = n ? `진행 ${done}/${n} (${Math.round(done * 100 / n)}%) · 표본 ${sOk}/${sm.length} 확정` + (sEx ? ` (뺌 ${sEx})` : "") : "";
+  $("#prog").title = S.canon ? `정본에 들어간 사진 ${n}장 기준입니다. 정본에서 빠진 ${S.items.length - n - S.items.filter(canonUnknown).length}장` + (S.items.some(canonUnknown) ? `과 manifest 에 없어 정본 확인 불가인 ${S.items.filter(canonUnknown).length}장` : "") + `은 셈에서 뺐습니다(«정본만 보기» 를 끄면 목록에 흐린 글씨로 보입니다).` : "";
+  $("#prog").textContent = n ? `진행 ${done}/${n} (${Math.round(done * 100 / n)}%)${S.canon ? " 정본" : ""} · 표본 ${sOk}/${sm.length} 확정` + (sEx ? ` (뺌 ${sEx})` : "") : "";
   renderExport();
 }
 /* 재학습 고리의 첫 단계(녹취 09-08 G73): 사람 확정(✓) 수 + 이 과일을 마지막으로 내보낸 시각 + 옛 툴 «데이터 정리» 탭 링크.
@@ -1040,16 +1264,25 @@ function renderExport() {
   const last = (S.exports || []).find((x) => x.fruit === S.fruit && x.state === "done" && !x.empty);
   const t = S.exports === null ? "내보내기 기록을 못 읽음"
     : last ? `마지막 내보내기 ${String(last.finished || "").slice(5, 16)} (${last.n_images || 0}장)` : "아직 내보낸 적 없음";
-  $("#exp-txt").textContent = S.fruit ? `사람 확정 ${ok}장 · ${t}` : "";
+  // U02: ✓ 를 그림판 작업 기록으로 나눈다 — 고침 = 칠을 바꾼 저장이 한 번이라도 · 확인만 = 늘 고친 것 0번 · 기록 없음 = 09-25 전·옛 툴 저장
+  let split = "";
+  if (S.kinds) {
+    let ed = 0, co = 0;
+    for (const it of S.items) if (itemMark(it) === "✓ ") { const k = S.kinds[it.stem]; if (k === "edit") ed++; else if (k === "confirm_only") co++; }
+    split = ` = 고침 ${ed} · 확인만 ${co}` + (ok - ed - co ? ` · 기록 없음 ${ok - ed - co}` : "");
+  }
+  $("#exp-txt").textContent = S.fruit ? `사람 확정 ${ok}장${split} · ${t}` : "";
+  $("#exp-txt").title = "고침 = 그림판에서 칠을 바꾸고 저장한 사진 · 확인만 = 고친 것 없이 저장만 한 사진 · 기록 없음 = 작업 기록이 생기기 전(09-25)이나 옛 툴에서 저장한 사진";
   $("#exp-link").href = "/old#exp=" + S.fruit;
 }
 
 /* ── 도구·옵션 상자 ── */
-const TOOL_KEYS = { b: "brush", e: "eraser", f: "fill", l: "lasso", i: "pick", z: "zoom", h: "hand", s: "sam" };
+const TOOL_KEYS = { b: "brush", e: "eraser", f: "fill", l: "lasso", m: "magnet", i: "pick", z: "zoom", h: "hand", s: "sam" };
 const SMALL = matchMedia("(max-width: 1024px), (max-height: 640px)");   // paint.css 의 작은 화면 규칙과 같은 기준
 let tipOpen = false;                     // 작은 화면에서 사람이 «설명» 을 펼쳤는지(도구를 바꿔도 유지)
 SMALL.addEventListener("change", () => { $("#options").innerHTML = ""; tipOpen = false; setTool(S.tool); });   // 화면 크기가 바뀌면 기본값(작으면 접힘)으로
 function setTool(t) {
+  if (S.tool === "magnet" && t !== "magnet") magReset();
   S.tool = t;
   document.querySelectorAll("#tools [data-tool]").forEach((b) => { b.classList.toggle("on", b.dataset.tool === t); b.setAttribute("aria-pressed", String(b.dataset.tool === t)); });
   const o = $("#options");
@@ -1065,6 +1298,7 @@ function setTool(t) {
       `<label><input type="radio" name="fm" value="new"${S.fillNew ? " checked" : ""}> 누를 때마다 새 번호 (열매 세기)</label>` +
       `<label><input type="radio" name="fm" value="same"${S.fillNew ? "" : " checked"}> 지금 색 그대로 (가려진 조각 합치기)</label>`],
     lasso: ["열매 테두리를 따라 그리고 손을 떼면 안이 칠해집니다.<br>오른쪽 = 그 안 지우기", protect],
+    magnet: ["<b>자동 올가미</b> — 열매 테두리 근처를 <b>클릭</b>하면 선이 색이 바뀌는 경계를 따라 붙습니다.<br>계속 클릭해 한 바퀴 돈 뒤 <b>처음 점 근처를 누르거나 더블클릭·Enter</b> = 안을 칠함<br>Backspace = 마지막 점 취소 · Esc = 전부 취소 · 오른쪽으로 시작 = 그 안 지우기", protect],
     pick: ["열매를 누르면 그 색(번호)을 집습니다.", ""],
     sam: ["열매를 누르면 AI 가 모양대로 칠합니다.<br>같은 자리를 <b>다시 누르면</b> 다른 모양(작게/크게).<br><b>끌어서 네모</b> = 그 안의 열매 하나<br><b>Shift+클릭</b> = 방금 칠한 것에서 «여기는 아님»<br>오른쪽 = 그 열매 통째로 지우기<br><b>G</b> = 지금 색 열매와 비슷한 것 한꺼번에 찾기",
       `<label><input type="radio" name="fm" value="new"${S.fillNew ? " checked" : ""}> 누를 때마다 새 번호</label>` +
@@ -1092,22 +1326,33 @@ function simHtml() {                               // ✨ 옵션 칸 아래: 찾
 }
 
 /* ── 마우스 ── */
-let drag = null, spaceDown = false;
+let drag = null, spaceDown = false, panRaf = 0;
+/* 끌어 옮기기는 한 프레임에 한 번만 그린다(T02) — 마우스 움직임이 프레임보다 잦으면 applyView 가 헛돌았다 */
+function panFlush() {
+  if (panRaf) { cancelAnimationFrame(panRaf); panRaf = 0; }
+  if (drag && drag.kind === "pan" && drag.nx !== undefined) { S.ox = drag.ox + drag.nx - drag.sx; S.oy = drag.oy + drag.ny - drag.sy; applyView(); }
+}
 function toImg(e) {
   const r = stage.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
   return { sx, sy, x: (sx - S.ox) / S.z, y: (sy - S.oy) / S.z };
 }
 stage.addEventListener("contextmenu", (e) => e.preventDefault());
+stage.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });   // 가운데 버튼: 붙여넣기·새 탭 같은 기본 동작 막기
 stage.addEventListener("mousedown", (e) => {
   if (!S.L || S.busy || e.target.closest("#zoombar")) return;      // 확대 단추를 누를 때 그림에 칠해지지 않게
   const p = toImg(e), right = e.button === 2;
-  if (e.button === 1 || spaceDown || S.tool === "hand") { stopAnim(); drag = { kind: "pan", sx: p.sx, sy: p.sy, ox: S.ox, oy: S.oy }; stage.style.cursor = "grabbing"; return; }
+  if (e.button === 1 || spaceDown || S.tool === "hand") {
+    if (e.button === 1) e.preventDefault();          // 윈도 크롬·파이어폭스의 자동 스크롤 표시가 뜨지 않게(T02)
+    if (e.detail === 2) { drag = null; fit(true); return; }   // 두 번 누르기 = 가운데로 맞춤(옛 툴 b13 과 같게, T02)
+    finishAnim();                                    // 확대 중에 잡으면 확대를 끝까지 한 뒤 옮긴다 — 전엔 중간에서 멈춰 덜 커졌다(T02)
+    drag = { kind: "pan", sx: p.sx, sy: p.sy, ox: S.ox, oy: S.oy }; stage.style.cursor = "grabbing"; return;
+  }
   const ix = Math.floor(p.x), iy = Math.floor(p.y), inside = ix >= 0 && iy >= 0 && ix < S.W && iy < S.H;
   if (S.tool === "zoom") { zoomAt(p.sx, p.sy, right ? 1 / 1.6 : 1.6); return; }
   if (S.tool === "pick") {
     if (!inside) return;
     const v = S.L[iy * S.W + ix];
-    if (v === HOLE) return say("회색(번호 없는 곳)은 집을 수 없습니다. 채우기통으로 번호를 붙이세요.");
+    if (v === HOLE) return say("번호 안 붙은 칠(회색)은 집을 수 없습니다. 채우기통으로 번호를 붙이세요.");
     setCur(v); setTool("brush"); say(v ? `${v}번 색을 집었습니다. 붓으로 바뀌었습니다.` : "지우기 색을 집었습니다.");
     return;
   }
@@ -1123,36 +1368,41 @@ stage.addEventListener("mousedown", (e) => {
     if (!inside) return;
     if (right) { eraseId(ix, iy); return; }
     if (!e.shiftKey && simToggleAt(ix, iy)) return;     // C14 후보를 누르면 뺌↔넣음
-    drag = { kind: "sam", sx: p.sx, sy: p.sy, x: p.x, y: p.y, ex: p.x, ey: p.y, shift: e.shiftKey };   // 떼는 순간 클릭/네모를 가린다
+    drag = { kind: "sam", sx: p.sx, sy: p.sy, x: p.x, y: p.y, ex: p.x, ey: p.y, shift: e.shiftKey, gen: S.gen };   // 떼는 순간 클릭/네모를 가린다
     return;
   }
-  if (S.tool === "lasso") { lassoPts = [[p.x, p.y]]; lassoPts.erase = right; drag = { kind: "lasso" }; return; }
+  if (S.tool === "magnet") { if (inside) magDown(e, p, right); return; }
+  if (S.tool === "lasso") { lassoPts = [[p.x, p.y]]; lassoPts.erase = right; drag = { kind: "lasso", gen: S.gen }; return; }
   // 붓·지우개
   const val = S.tool === "eraser" || right ? 0 : S.cur;
   const box = [Infinity, Infinity, -Infinity, -Infinity];
-  drag = { kind: "paint", val, last: [p.x, p.y], before: snapshot(), box };
+  drag = { kind: "paint", val, last: [p.x, p.y], before: snapshot(), box, gen: S.gen };   // 261128: 붓질 중 사진이 바뀌었나 보려고
   stamp(p.x, p.y, val, box);
 });
 window.addEventListener("mousemove", (e) => {
   if (!S.L) return;
+  if (drag && drag.gen !== undefined && drag.gen !== S.gen) { drag = null; lassoPts = null; }   // 261128: 붓·올가미·클릭 칠하기 중 다른 사진이 열리면 그 입력은 버린다(옛 좌표가 새 사진에 적용되거나 번호 합계가 틀어짐)
   const p = toImg(e);
   const inside = e.target === hud || e.target === stage || stage.contains(e.target);
   mouse = inside ? p : null;
   const ix = Math.floor(p.x), iy = Math.floor(p.y);
   if (ix >= 0 && iy >= 0 && ix < S.W && iy < S.H) {
     const v = S.L[iy * S.W + ix];
-    $("#pos").textContent = `${ix}, ${iy}` + (v === HOLE ? " · 번호없음" : v ? ` · ${v}번` : "");
+    const pt = `${ix}, ${iy}` + (v === HOLE ? " · 번호 안 붙음" : v ? ` · ${v}번` : ""), pe = $("#pos");
+    if (pe.textContent !== pt) pe.textContent = pt;      // 같은 글자를 다시 쓰면 배치를 새로 계산한다(T02)
   }
-  if (drag && drag.kind === "pan") { S.ox = drag.ox + p.sx - drag.sx; S.oy = drag.oy + p.sy - drag.sy; applyView(); return; }
+  if (drag && drag.kind === "pan") { drag.nx = p.sx; drag.ny = p.sy; if (!panRaf) panRaf = requestAnimationFrame(() => { panRaf = 0; panFlush(); }); return; }
   if (drag && drag.kind === "paint") { strokeTo(drag.last, [p.x, p.y], drag.val, drag.box); drag.last = [p.x, p.y]; }
   if (drag && drag.kind === "lasso") lassoPts.push([p.x, p.y]);
+  if (S.tool === "magnet" && mag) magMove(p);
   if (drag && drag.kind === "sam") { drag.ex = p.x; drag.ey = p.y; drag.esx = p.sx; drag.esy = p.sy; }
   drawHud();
 });
 window.addEventListener("mouseup", () => {
   if (!drag) return;
   const d = drag; drag = null;
-  if (d.kind === "pan") { stage.style.cursor = S.tool === "hand" ? "grab" : "crosshair"; return; }
+  if (d.kind === "pan") { drag = d; panFlush(); drag = null; stage.style.cursor = S.tool === "hand" ? "grab" : "crosshair"; return; }
+  if (d.gen !== undefined && d.gen !== S.gen) { lassoPts = null; drawHud(); return; }   // 261128: 누르는 사이 사진이 바뀜
   if (d.kind === "paint") pushUndo(d.before, d.box[0], d.box[1], d.box[2], d.box[3]);
   if (d.kind === "sam") {
     const moved = d.esx !== undefined && Math.hypot(d.esx - d.sx, d.esy - d.sy) > 8;
@@ -1172,7 +1422,8 @@ window.addEventListener("mouseup", () => {
 stage.addEventListener("wheel", (e) => {
   e.preventDefault(); if (!S.L) return;
   const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
-  const p = toImg(e); zoomAt(p.sx, p.sy, Math.exp(-Math.max(-300, Math.min(300, dy)) * 0.0014));
+  // 휠은 바로 따라간다 — 칸마다 0.15초 애니메이션을 새로 시작하면 빨라졌다 느려졌다 울렁거리고 멈춘 뒤에도 밀려감
+  const p = toImg(e); zoomAt(p.sx, p.sy, Math.exp(-Math.max(-300, Math.min(300, dy)) * 0.0014), false);
 }, { passive: false });
 stage.addEventListener("mouseleave", () => { mouse = null; drawHud(); });
 
@@ -1206,34 +1457,42 @@ function boxesNow() {
 }
 async function save() {
   if (!S.L || S.busy) return false;
-  const by = who() || askWho();
+  const by = needWho(); if (!by) return false;
   const { ids, hole } = idsNow();
-  if (!ids.length && hole) { say("번호가 하나도 없습니다. 회색 열매를 채우기통으로 눌러 번호를 붙인 뒤 저장하세요.", "err"); return false; }
+  if (!ids.length && hole) { say("번호가 하나도 없습니다. 번호 안 붙은 칠(회색)을 채우기통으로 눌러 번호를 붙인 뒤 저장하세요.", "err"); return false; }
   S.busy = true; say("저장하는 중…");
   const base = { fruit: S.fruit, stem: S.stem, by };
   // 세 파일(이진·번호·상자)을 같은 순간의 칠로 만든다 — 기다리는 사이 ✨ 답이 와서 칠이 바뀌어도 서로 어긋나지 않게(C22)
   const ver = S.ver, bin = encodeBinary(), inst = ids.length ? encodeInstances() : null, boxes = boxesNow();
+  const snap = wlSnap(), hash = labelHash(), diff = hash !== S.savedHash;   // C04: 칠과 같은 순간의 기록 숫자·지문
+  // 261202 s0-a: 사진을 열 때 받은 버전(edit_ver)을 같이 보낸다 — 그 사이 남이 저장했으면 서버가 409 로 막는다.
+  //   마스크 → 번호 → 상자를 이어서 쓰므로 매번 서버가 돌려준 새 버전으로 다음 요청을 보낸다.
+  let ev = (S.item && S.item.edit_ver) || "";
+  const stemNow = S.stem, itemNow = S.item;
+  const bump = (j) => { if (j && j.edit_ver) { ev = j.edit_ver; if (itemNow) itemNow.edit_ver = ev; } return j; };
   try {
-    await postJSON("/api/save", { ...base, action: "fixed", png: bin, note: "그림판 저장" });
+    bump(await postJSON("/api/save", { ...base, action: "fixed", png: bin, note: "그림판 저장", base_ver: ev }));
     await postJSON("/api/status", { ...base, status: "fixed", confirm: true, kind: "mask", note: "그림판 저장" });
-    if (inst) await postJSON("/api/save_instances", { ...base, png: inst, counts: {}, note: "그림판 저장" });
-    await postJSON("/api/boxes", { ...base, boxes, note: "그림판 저장(번호마다 상자 하나)" });
+    if (inst) bump(await postJSON("/api/save_instances", { ...base, png: inst, counts: {}, note: "그림판 저장", base_ver: ev }));
+    bump(await postJSON("/api/boxes", { ...base, boxes, note: "그림판 저장(번호마다 상자 하나)", base_ver: ev }));
     const later = S.ver !== ver;                   // 저장하는 사이 바뀐 칠은 «저장 안 됨» 으로 남긴다
     setDirty(later); PF.delete(`${S.fruit}|${S.stem}`);
-    wlSend("save", base, ids.length);
+    S.savedHash = hash;                            // 다음 저장은 이번에 저장한 칠과 비교한다(C04)
+    const wlOk = await wlSend("save", base, ids.length, snap, diff);   // C05: 기록이 남았을 때만 S.kinds 를 바꾼다(wlSend 안에서)
     const it = S.items.find((x) => x.stem === S.stem);
     if (it) { it.confirmed = "fixed"; it.confirmed_instances = ids.length ? "fixed" : null; }
     markOption();
     S.sus = suspects(); drawHud();
     const sus = S.sus.slice(0, 3).map((s) => `${s.v}번 ${s.why.join("·")}`).join(", ") + (S.sus.length > 3 ? " …" : "");
-    say(`저장했습니다 — 열매 ${ids.length}개 · 상자 ${boxes.length}개.` + (later ? " 저장하는 사이 바뀐 칠은 아직 저장 안 됐습니다." : "") + (S.sus.length ? ` 한 번 볼 열매 ${S.sus.length}개(빨간 점선): ${sus}` : ""), "ok");
+    say(`저장했습니다 — 열매 ${ids.length}개 · 상자 ${boxes.length}개.` + (!wlOk ? " 저장은 됐지만 작업 기록을 못 남겼습니다(다음 저장 때 다시 보냅니다)." : diff ? "" : " 고친 것이 없어 «확인만» 으로 기록했습니다.") + (later ? " 저장하는 사이 바뀐 칠은 아직 저장 안 됐습니다." : "") + (S.sus.length ? ` 한 번 볼 열매 ${S.sus.length}개(빨간 점선): ${sus}` : ""), "ok");
     return true;
   } catch (e) {
+    if (e.conflict) { say("저장 못 함 — 다른 사람이 먼저 저장했습니다. 새로 불러온 뒤 다시 하세요. (F5 새로고침 → 이 사진을 다시 열면 남이 저장한 것이 보입니다. 지금 칠한 것은 저장되지 않았습니다)", "err"); PF.delete(`${S.fruit}|${stemNow}`); return false; }
     say("저장 실패: " + e.message, "err"); return false;
   } finally { S.busy = false; }
 }
 /* 목록 한 줄의 앞 표시(✓·✕·빈칸)만 바꾼다 — 빈칸 «　» 은 한 글자라 slice(2) 로 자르면 번호 첫 자리가 잘렸다 */
-function relabel(o, it) { o.textContent = itemMark(it) + o.textContent.replace(/^(✕ |✓ |　)/, ""); }
+function relabel(o, it) { o.textContent = itemMark(it) + o.textContent.replace(/^(✕ |✓ |! |　)/, ""); }
 function markOption() {
   const it = S.items.find((x) => x.stem === S.stem), o = $("#photo").selectedOptions[0];
   if (it && o) relabel(o, it);
@@ -1254,7 +1513,7 @@ function renderDup() {
   if (box.hidden) return;
   const isRep = item.dup_rep === S.stem, todo = dupTodo(item);
   const conf = item.dup_member_confirmed || [], ai = item.dup_member_status || [];
-  const tag = (s, i) => s === item.dup_rep ? "★ 대표" : conf[i] === "exclude" ? "✕ 뺌" : conf[i] ? "✓ 사람 확정" :
+  const tag = (s, i) => s === item.dup_rep ? "★ 대표" : conf[i] === "exclude" ? "✕ 뺌" : OK_ST.includes(conf[i]) ? "✓ 사람 확정" : conf[i] === "flag" ? "! 문제 있음" :
     ai[i] === "exclude" ? "AI 가 뺌(미확정)" : "안 봄";
   $("#dupbtn").textContent = `🔁 닮은 사진 ${mem.length}장` + (isRep ? " · 대표" : "");
   $("#dupbtn").classList.toggle("notrep", !isRep);
@@ -1271,7 +1530,7 @@ async function dupKeepRep() {
   if (!todo.length) return say("더 뺄 사진이 없습니다. 대표가 아닌 사진은 모두 사람이 이미 확정했습니다.");
   if (!confirm(`이 묶음 ${item.dup_members.length}장 중 대표 «${rep}» 만 남기고 ${todo.length}장을 «빼기» 로 확정합니다.\n` +
     "원본 파일은 지우지 않습니다. 하나씩 되돌리려면 그 사진을 열고 파일 → 빼기 취소.\n진행할까요?")) return;
-  const by = who() || askWho(), stem0 = S.stem;
+  const by = needWho(), stem0 = S.stem; if (!by) return;
   let done = [];
   S.busy = true;
   try {
@@ -1294,11 +1553,16 @@ async function dupKeepRep() {
 }
 async function dupOpen(stem) {
   if (stem === S.stem || !(await leaveOk())) return;
+  if (![...$("#photo").options].some((o) => o.value === stem)) {   // 261128: 목록 필터에 걸린 사진이면 필터를 풀고 연다(안 그러면 사진 칸이 빈칸, 넘기기가 첫 사진으로 튐)
+    $("#q").value = "";
+    ["#only-todo", "#only-sample", "#only-canon"].forEach((q) => { const el = $(q); if (el) el.checked = false; });
+    return renderList(stem);
+  }
   openPhoto(stem);
 }
 async function setExclude(on) {
   if (!S.L || S.busy) return;
-  const by = who() || askWho(), base = { fruit: S.fruit, stem: S.stem, by };
+  const by = needWho(), base = { fruit: S.fruit, stem: S.stem, by }; if (!by) return;
   S.busy = true;                               // 기다리는 동안 사진을 못 넘긴다(검수 1회 지적 2)
   try {
     if (on) {
@@ -1309,10 +1573,10 @@ async function setExclude(on) {
       await postJSON("/api/status", { ...base, status: "ok", confirm: true, kind: "mask", note: "그림판: 빼기 취소" });
     }
     PF.delete(`${base.fruit}|${base.stem}`);
-    if (on && S.stem === base.stem) wlSend("exclude", base, 0);
+    const wlOk = on && S.stem === base.stem ? await wlSend("exclude", base, 0) : true;
     const it = S.items.find((x) => x.stem === base.stem); if (it) it.confirmed = on ? "exclude" : "ok";
     markOption();
-    say(on ? "이 사진을 «빼기» 로 표시했습니다. 다음 사진으로 넘어갑니다." : "빼기를 취소했습니다.", "ok");
+    say((on ? "이 사진을 «빼기» 로 표시했습니다. 다음 사진으로 넘어갑니다." : "빼기를 취소했습니다.") + (wlOk ? "" : " 작업 기록은 못 남겼습니다(다음 저장 때 다시 보냅니다)."), "ok");
   } catch (e) { say("실패: " + e.message, "err"); return; }
   finally { S.busy = false; }
   if (on && S.stem === base.stem && !S.dirty) go(1, true);
@@ -1333,6 +1597,73 @@ async function leaveOk() {
 window.addEventListener("beforeunload", (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
 
 /* ── 단추·메뉴·단축키 연결 ── */
+/* ── 261202 s7: 열매 단위 검토 — «의심 열매만 보기» ──
+   모델 초벌(predict.py)이 초벌 PNG 옆에 쓴 열매별 신뢰도(<stem>.conf.json)를 /draft?kind=conf 로 받아,
+   초벌을 불러올 때 붙인 번호에 이어 둔다(S.conf: 화면 번호 → 신뢰도). 기준(기본 0.5, 화면에서 바꿈)보다 낮은
+   열매만 주황 점선으로 보이고 «지금 것» 을 깜빡이며 ◀ ▶ 로 옮겨 다닌다. 신뢰도 파일이 없으면 단추는
+   «신뢰도 정보 없음» 으로 꺼져 있다(옛 초벌 = 지금 있는 초벌 전부). 켠 사진의 작업 기록에는 review_mode=suspect_only. */
+const SUS_KEY = "paint.susConf";
+try { const v = parseFloat(localStorage.getItem(SUS_KEY)); if (v > 0 && v < 1 && $("#sus-thr")) $("#sus-thr").value = String(v); } catch (e) { /* 개인 창 */ }
+function susThr() { const e = $("#sus-thr"), v = e ? parseFloat(e.value) : NaN; return v > 0 && v < 1 ? v : 0.5; }
+function confSuspects() {
+  if (!S.conf || !S.L) return [];
+  const thr = susThr(), out = [];
+  for (const [v, c] of S.conf) if (v !== HOLE && CN[v] && c < thr) out.push({ v, c });
+  return out.sort((a, b) => a.c - b.c || a.v - b.v);
+}
+function renderSus() {
+  const on = $("#sus-on"), has = !!(S.conf && S.conf.size);
+  if (!on) return;                                 // 옛 index.html 이 캐시에 남은 브라우저 — 그림판의 나머지는 그대로 돈다
+  on.disabled = !has;
+  on.textContent = !has ? "신뢰도 정보 없음" : S.susOn ? `🔎 의심 열매 ${confSuspects().length}개` : "🔎 의심 열매만 보기";
+  on.classList.toggle("on", !!S.susOn); on.setAttribute("aria-pressed", S.susOn ? "true" : "false");
+  for (const id of ["#sus-prev", "#sus-next", "#sus-thr-lbl"]) if ($(id)) $(id).hidden = !has;
+}
+/* 초벌의 신뢰도를 받아 화면 번호에 잇는다. add = «빠진 열매만 더하기»(map: 초벌 번호 → 새 번호) */
+async function loadConf(g, ver, add, map) {
+  let j = null;
+  try { j = await getJSON(`/draft?fruit=${S.fruit}&stem=${encodeURIComponent(S.stem)}&kind=conf${ver ? "&ver=" + encodeURIComponent(ver) : ""}`); } catch (e) { j = null; }
+  if (stale(g)) return;
+  const c = j && j.conf && typeof j.conf === "object" ? j.conf : null;
+  if (!add) S.conf = new Map();
+  else if (!S.conf) S.conf = new Map();
+  if (c) for (const k of Object.keys(c)) {
+    const d = +k, v = add ? (map ? map[d] : 0) : d, x = +c[k];
+    if (v && Number.isFinite(x)) S.conf.set(v, x);
+  }
+  if (!S.conf.size) S.conf = null;
+  if (!S.conf) S.susOn = false;
+  else if (S.item && S.item.review_mode === "suspect_only" && !S.susOn) susToggle();   // 조건표가 «의심만» 이면 바로 켠다
+  renderSus(); drawHud();
+}
+function susGo(d) {
+  if (!S.susOn) return;
+  const list = confSuspects(), n = list.length;
+  if (!n) { S.susI = -1; renderSus(); drawHud(); return say(`신뢰도 ${susThr()} 미만인 열매가 없습니다.`); }
+  S.susI = ((S.susI < 0 ? (d > 0 ? -1 : 0) : S.susI) + d + n) % n;
+  const { v, c } = list[S.susI], r = stage.getBoundingClientRect();
+  const z = Math.max(viewTarget().z, fitView().z * 2), cx = CX[v] / CN[v], cy = CY[v] / CN[v];
+  animateTo({ z, ox: r.width / 2 - cx * z, oy: r.height / 2 - cy * z }, true);
+  S.susBlink = true; renderSus(); drawHud();
+  say(`의심 열매 ${S.susI + 1}/${n}: ${v}번 · 신뢰도 ${c.toFixed(2)} (기준 ${susThr()}) — ◀ ▶ 로 옮겨 다닙니다.`);
+}
+function susToggle() {
+  if (!S.conf) return say("이 사진에는 열매별 신뢰도 정보가 없습니다(초벌 옆 .conf.json 이 없음).", "err");
+  S.susOn = !S.susOn; S.susI = -1;
+  if (S.susOn) { S.reviewMode = "suspect_only"; susGo(1); }
+  else { renderSus(); drawHud(); say("의심 열매 보기를 껐습니다."); }
+}
+setInterval(() => { if (S.susOn) { S.susBlink = !S.susBlink; drawHud(); } }, 500);
+if ($("#sus-on")) {
+$("#sus-on").onclick = susToggle;
+$("#sus-prev").onclick = () => susGo(-1);
+$("#sus-next").onclick = () => susGo(1);
+$("#sus-thr").onchange = () => {
+  try { localStorage.setItem(SUS_KEY, String(susThr())); } catch (e) { /* 개인 창 */ }
+  S.susI = -1; renderSus(); drawHud(); if (S.susOn) susGo(1);
+};
+}
+
 const ACTS = {
   save, undo, redo, new: newNumber,
   "save-next": async () => { if (await save()) go(1, !S.dirty); },   // 저장 사이 또 바뀌었으면 넘기기 전에 다시 묻는다(C22)
@@ -1361,6 +1692,7 @@ const ACTS = {
   "dup-keep-rep": dupKeepRep,
   "sim-find": samSimilar, "sim-accept": simAccept, "sim-cancel": () => simClear(true),
   "hole-info": () => say(HOLE_TIP + "."),
+  "draft-color": () => { if (confirm("지금 칠한 것을 색 초벌(잎에 가린 자리를 지운 것)로 전부 바꿀까요? (Ctrl+Z 로 되돌릴 수 있음)")) loadDraft(false, "color"); },
   "draft-replace": () => { if (confirm("지금 칠한 것을 모델 초벌로 전부 바꿀까요? (Ctrl+Z 로 되돌릴 수 있음)")) loadDraft(false); },
 };
 document.addEventListener("click", (e) => {
@@ -1391,7 +1723,9 @@ $("#photo").onchange = async () => {
 };
 $("#q").addEventListener("keydown", (e) => { if (e.key === "Enter") renderList(S.stem); });
 $("#only-todo").onchange = () => renderList(S.stem);
-if (localStorage.getItem("paint.sort") === "unc") $("#sort").value = "unc";      // 안 저장한 지금 사진은 renderList 가 목록에 남기므로(C21) 저장 확인이 필요 없다
+if (localStorage.getItem("paint.canon") === "0") $("#only-canon").checked = false;    // U03: 기본은 켜짐, 끈 것만 기억
+$("#only-canon").onchange = () => { try { localStorage.setItem("paint.canon", $("#only-canon").checked ? "1" : "0"); } catch (e) { /* 개인 창 */ } renderList(S.stem); };
+if (["unc", "shot"].includes(localStorage.getItem("paint.sort"))) $("#sort").value = localStorage.getItem("paint.sort");      // 안 저장한 지금 사진은 renderList 가 목록에 남기므로(C21) 저장 확인이 필요 없다
 $("#sort").onchange = () => { try { localStorage.setItem("paint.sort", $("#sort").value); } catch (e) { /* 개인 창 */ } renderList(S.stem); };
 $("#only-sample").onchange = async (e) => {    // 지금 사진이 표본 밖이면 다른 사진이 열리므로 칠한 것부터 챙긴다
   if (await leaveOk()) renderList(S.stem); else e.target.checked = !e.target.checked;
@@ -1404,7 +1738,10 @@ $("#curbox").onclick = () => {                   // 지금 색 = 팔레트의 �
   say(S.cur ? `지금 색은 ${S.cur}번입니다.` : "지금 색은 지우기입니다.");
 };
 window.addEventListener("resize", () => S.L && applyView());
-window.addEventListener("blur", () => { if (S.peek) { S.peek = false; applyView(); } });   // 키를 뗀 걸 못 받아도 풀리게
+window.addEventListener("blur", () => {                                                     // 키를 뗀 걸 못 받아도 풀리게
+  if (S.peek) { S.peek = false; applyView(); }
+  if (spaceDown) { spaceDown = false; stage.style.cursor = S.tool === "hand" ? "grab" : "crosshair"; }   // 돌아와 클릭이 칠하기 대신 옮기기가 되지 않게(T02)
+});
 window.addEventListener("focus", () => { if (S.fruit) loadExports(); });                  // 옛 툴 창에서 내보내고 돌아왔을 때
 
 /* 메뉴가 열리고 닫히는 곳이 여럿이라, class 가 바뀔 때마다 단추의 aria-expanded 를 맞춘다(C09) */
@@ -1432,7 +1769,8 @@ document.addEventListener("keydown", (e) => {
     const m = document.querySelector(".menu.open");   // 초점이 메뉴 안(또는 갈 곳 없음)이었으면 그 메뉴 단추로 되돌린다(C10)
     if (m && (m.contains(document.activeElement) || document.activeElement === document.body)) m.querySelector(".mbtn").focus();
     document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open"));
-    if (drag && (drag.kind === "lasso" || drag.kind === "sam")) { drag = null; lassoPts = null; drawHud(); say("취소했습니다."); }
+    if (mag) { magReset(); drawHud(); say("자동 올가미를 취소했습니다."); }
+    else if (drag && (drag.kind === "lasso" || drag.kind === "sam")) { drag = null; lassoPts = null; drawHud(); say("취소했습니다."); }
     else if (S.sim && !m) simClear(true);         // C14 후보 버리기(메뉴가 열려 있었으면 메뉴만 닫는다)
     return;
   }
@@ -1452,6 +1790,7 @@ document.addEventListener("keydown", (e) => {
   if (k === " ") { spaceDown = true; stage.style.cursor = "grab"; e.preventDefault(); return; }
   if (e.key === "`" || e.code === "Backquote") { if (!S.peek) { S.peek = true; applyView(); } return; }
   if (TOOL_KEYS[k]) return setTool(TOOL_KEYS[k]);
+  if (S.tool === "magnet" && mag && (e.key === "Backspace" || e.key === "Enter")) { e.preventDefault(); return e.key === "Enter" ? magClose() : magUndo(); }
   if (k === "n") return newNumber();
   if (k === "g") return samSimilar();
   if (e.key === "Enter" && S.sim && !e.target.closest("button, a")) { e.preventDefault(); return simAccept(); }
@@ -1460,9 +1799,10 @@ document.addEventListener("keydown", (e) => {
   if (k === "v") return ACTS["toggle-color"]();
   if (k === "t") return ACTS["toggle-nums"]();
   if (k === "c") return ACTS["toggle-crop"]();
-  if (k === "0") return ACTS.fit();
-  if (e.key === "+" || e.key === "=") return ACTS["zoom-in"]();
-  if (e.key === "-" || e.key === "_") return ACTS["zoom-out"]();
+  if (k === "2" || k === "0") return ACTS.fit();   // 0930: 0 이 너무 멀다는 요청으로 2 추가(0 도 그대로)
+  // 누르고 있으면(키 반복) 휠처럼 바로 반영한다(T02) — 반복마다 부드럽게 하면 손을 뗀 뒤에도 밀려갔다
+  if (e.key === "+" || e.key === "=") return e.repeat ? S.L && zoomCenter(1.25, false) : ACTS["zoom-in"]();
+  if (e.key === "-" || e.key === "_") return e.repeat ? S.L && zoomCenter(1 / 1.25, false) : ACTS["zoom-out"]();
   if (k === "1") return ACTS["zoom-100"]();
   if (k === "a" || e.key === "ArrowLeft") return go(-1);
   if (k === "d" || e.key === "ArrowRight") return go(1);
@@ -1473,6 +1813,17 @@ document.addEventListener("keyup", (e) => { if ((e.key === "`" || e.code === "Ba
 (async function start() {
   $("#who").textContent = "작업자: " + (who() || "(눌러서 이름 적기)");
   setTool("brush");
-  try { await loadFruits(); await loadList(); }
+  // 0928: 판정 화면의 «그림판에서 열기» 링크(/#open=과일/사진이름)는 그 사진을 바로 연다
+  //       디코딩 실패·형식 불일치·없는 과일이면 예전처럼 기본 목록으로 연다
+  const open = (() => {
+    const m = /^#open=([^/]+)\/(.+)$/.exec(location.hash);
+    if (!m) return null;
+    try { return { fruit: decodeURIComponent(m[1]), stem: decodeURIComponent(m[2]) }; } catch (e) { return null; }
+  })();
+  try {
+    await loadFruits();
+    if (open && [...$("#fruit").options].some((o) => o.value === open.fruit)) { $("#fruit").value = open.fruit; await loadList(open.stem); }
+    else await loadList();
+  }
   catch (e) { say("시작 실패: " + e.message, "err"); }
 })();

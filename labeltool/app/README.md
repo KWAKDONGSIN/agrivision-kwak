@@ -41,8 +41,8 @@ bash tests/run_all.sh --browser
 
 ### 운영 서버
 
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
+주소는 `http://<서버주소>:5111/`, 상자 전용은 `/box`입니다. 비밀번호 값은 문서에 적지 않습니다.
+운영 설정은 `~/.council/labeltool.env`의 `LABELTOOL_PASSWORD`, 마지막 원본 폴더는 `app/logs/last_data_root`입니다.
 인증이 없는 `/api/health`로 상태만 확인할 수 있습니다. 로그는 `app/logs/server.log`, PID는 `app/logs/server.pid`입니다.
 
 ```bash
@@ -180,7 +180,7 @@ xyxy는 픽셀 좌표이며 오른쪽/아래 끝은 범위의 끝입니다. 2픽
 | `/box` | GET | 직접 입력 없음 또는 경로 변수 | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `api/photos.py:index_box` |
 | `/img` | GET | fruit, stem | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `api/photos.py:serve_img` |
 | `/instances` | GET | fruit, layer, stem | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `api/instances.py:serve_instances` |
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
+| `/login` | GET/POST | next, password | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `core/auth.py:login` |
 | `/mask` | GET | fruit, layer, stem | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `api/photos.py:serve_mask` |
 | `/static/<path:fn>` | GET | 직접 입력 없음 또는 경로 변수 | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `api/photos.py:static_files` |
 | `/thumb` | GET | fruit, stem | HTML·PNG/JPEG·정적 파일 또는 리다이렉트 | `api/photos.py:serve_thumb` |
@@ -277,7 +277,7 @@ N6는 A3, `keep_numberless_foreground()`입니다. 읽기와 쓰기 규칙을 �
 | I3 | 상자·번호는 **파일별 자물쇠**(`boxes:<과일>:<stem>`·`inst:<과일>:<stem>`) | 같은 사진을 두 요청이 동시에 쓰지 않게 | `api/boxes.py`·`api/instances.py` | 없음 ⚠ |
 | I4 | ⚠ **자물쇠가 작업별로 나뉘어 «번호 저장 ↔ 브러시 저장» 사이는 막히지 않는다** — **마지막 쓴 쪽이 이긴다** | «한 사진에 한 사람이면 무해» 로 두고 최소 수정은 Codex 질문으로 넘겼다. 2026-09-17 · **상자번호판정 §4-(다) · §10-3** → 8절 «알려진 한계» | 같음 | 없음 ⚠ |
 | I5 | 요청 크기 상한 **64 MB**(`MAX_CONTENT_LENGTH`) · 넘으면 413 | 2MP 수정본 PNG 는 수백 KB 다. 그보다 훨씬 큰 요청은 사고다 | `app/server.py`(`app.config["MAX_CONTENT_LENGTH"]`) · 값은 `core/paths.py MAX_UPLOAD_BYTES` | 없음 ⚠ |
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
+| I6 | 로그인하지 않으면 API 는 **401** · 비밀번호 쿠키는 **30일** · 틀린 시도는 **1분에 10번**까지(**틀린 시도만** 센다) | 남의 화면·데이터가 열리지 않게. 맞게 넣은 사람이 막히면 안 된다. 2026-09-18 · paint2~5·count1·count4 §2 실측 · 사람확인표 «헷갈리기 쉬운 것» | `core/auth.py require_password()` · `core/auth.py login_rate_ok()` | `tests/run_all.sh`(모래상자) |
 | I7 | **경로 훑기 차단** — `?job=../x` 같은 값은 **404** | 툴 폴더 밖 파일이 열리지 않게. 2026-09-18 · **paint3 §2** | `core/util.py short_path()` · `api/export.py api_export_status()` | `t1_api.py` |
 | I8 | `GET /api/health` 는 로그인 없이 열려 있지만 **폴더 경로·PID 는 로그인한 사람에게만** 준다 | 살아 있는지 확인은 누구나, 서버 내부 경로는 아무나 안 된다 | `api/dashboard.py api_health()` | `tests/run_all.sh` |
 | J1 | **요소 id 를 지우거나 바꾸지 않는다** — 자리만 옮긴다 | `app.js` 가 id 로 붙고 **회귀 시험이 그 구조를 글자 그대로 잘라 쓴다**. 2026-09-18 · paint1 §3 | `app/static/index.html` — **그대로**. 다만 `<script>` **순서**가 의존 방향이자 시뮬의 입력이 됐다(`tests/sim/lib/load_bundle.js`) | `tests/sim/*.js`(`sim`·`boxsim`·`modesim`) |
@@ -316,8 +316,8 @@ bash tests/run_all.sh --only=api             # API만
 로그는 `tests/_out/logs/`, 표는 `tests/_out/bundles.tsv`, 시험 산출물은 `tests/_sandbox/`입니다.
 한 폴더에서 전체 시험을 둘이 동시에 실행하면 같은 산출물이 섞입니다. 각자 별도 복사본을 씁니다.
 브라우저는 `scripts/ff.py`입니다. `LABELTOOL_URL`을 생략하면 실행 전에 멈춥니다. 반드시 `LABELTOOL_URL=http://127.0.0.1:<모래상자포트>`를 설정하며
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
+스크린샷은 `~/ff_shots/`에만 둡니다. 도구의 `Browser.login()`은 운영 비밀번호를 읽으므로
+시험은 `tests/lib/sandbox.py:browser()`가 넣는 시험 비밀번호를 사용합니다.
 
 기준선은 `tests/fixtures/baseline_260920/`입니다. API JSON·내보내기 sha256는 유지해야 합니다.
 `--check-baseline`은 HTML/JS 원시 지문까지 엄격 대조하므로, 이번 분리판에서는 알려진 6칸 차이로 rc=1입니다.
@@ -383,3 +383,11 @@ bash tests/run_all.sh --only=api             # API만
 ## 2026-09-20 마무리 최신 상태
 
 최종전체회귀 1193/0·501초·rc0. 원래기준선은보존했고정적6칸차이는사용자승인으로새기준선에반영했다. Infinity/NaN좌표는이제400과오류메시지이며기존파일을보존한다. 전부무효상자보호·URL누락보호도운영파일에반영했다. 후보타입·설명16파일전부반영했다. 다만실행중PID1467097은옛코드이며전환은사람이한다. cycles/260920_structure/finish_260920/전환하기.md와260920_마무리_보고.md를읽는다.
+
+## 2026-09-28 판정 화면(모래상자 후보, 실서버 미반영)
+
+`/review/dup`(중복 판정, Barz & Denzler 2020 4등급) · `/review/label`(라벨 의심, Northcutt 2021). 코드 `api/review.py`, `static/review/`.
+재료는 `REVIEW_OUT_DIR`(기본 `260928_데이터정리효과/out`)의 CSV, 기록은 `app/logs/review_{dup,team,label}.jsonl`(추가만).
+«쌍 출처»(W4): 시험↔학습 Barz 후보(`barz_pairs.csv`) 또는 팀 목록(`team_pairs.csv`, `/review/dup?set=team`).
+팀 목록 재료 만들기: `python 260928_데이터정리효과/code/build_team_pairs.py`(박성문 index.csv 읽기만).
+집계 CSV: `GET /api/review/{dup,team}/summary.csv`(과일·목록마다 등급별 판정 수·판정자 수·멈춤). 자세한 변경은 `CHANGES.md`.

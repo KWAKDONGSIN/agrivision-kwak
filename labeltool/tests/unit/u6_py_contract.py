@@ -101,6 +101,17 @@ def main():
              ("/api/sam", "api_sam", ("POST",)), ("/draft", "serve_draft", ("GET",)),   # 0923: 그림판 AI 도움
              ("/api/sam_similar", "api_sam_similar", ("POST",)),   # 0925 C14: 비슷한 열매 한꺼번에 찾기(도우미 /similar 중계)
              ("/api/worklog", "api_worklog", ("POST",))}   # 0925 C18: 사진당 작업 시간·수정 횟수(app/logs 에만)
+    # 0928 W3: 판정 화면(중복·라벨 의심·팀 목록 쌍) — 사용자 승인으로 13:18 실서버 반영
+    for kind, names in (("dup", ("fix", "img", "judge", "state", "summary.csv", "undo")),
+                        ("label", ("file", "fix", "judge", "state", "undo")),
+                        ("team", ("fix", "img", "judge", "state", "summary.csv", "undo"))):
+        for n in names:
+            m = "GET" if n in ("img", "state", "summary.csv", "file") else "POST"
+            added.add(("/api/review/%s/%s" % (kind, n), "api_review_%s_%s" % (kind, n.replace(".csv", "")), (m,)))
+    added |= {("/review/dup", "review_dup_page", ("GET",)), ("/review/label", "review_label_page", ("GET",)),
+              ("/api/presence", "api_presence", ("POST",)),   # 0928 T04: 같은 사진 먼저 연 사람 알림
+              ("/api/worklog_kinds", "api_worklog_kinds", ("GET",)),   # 0929 U02: 사진마다 고침/확인만(worklog 읽기만)
+              ("/api/canon", "api_canon", ("GET",))}   # 0929 U03: 정본 manifest 에서 빠진 사진 이름(읽기만)
     L.chk("u6-3 기존%d개와 승인한 주소6개" % len(want["routes"]),
           len(want["routes"]) + len(added) == len(got["routes"]),
           "%d → %d" % (len(want["routes"]), len(got["routes"])))

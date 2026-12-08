@@ -201,7 +201,9 @@ def register(app: Any, ctx: Any) -> None:
             confirmed_only = True
         if not isinstance(confirmed_only, bool):
             return err_json("조건(confirmed_only)은 참·거짓이어야 합니다.", 400)
-        by = str(d.get("by") or "익명")[:rules.NAME_MAX]
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
+        by = d["by"].strip()[:rules.NAME_MAX]
         job_id = datetime.now().strftime("%y%m%d_%H%M%S") + "_" + fruit
         out = os.path.join(EXPORTS_DIR, job_id)
         # 자물쇠는 **_jobs 를 보는 동안만** 잡는다(실제 내보내기는 오래 걸리므로 스레드에서).

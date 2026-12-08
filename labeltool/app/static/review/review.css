@@ -1,0 +1,34 @@
+/* 사람 판정 화면(중복 판정·라벨 의심) 공통 모양 — 그림판과 같은 회색 창 (2026-09-28) */
+:root { --face: #c0c0c0; --hi: #fff; --lo: #808080; --title: #000080; --title2: #1084d0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #008080; font: 14px "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+#win { min-height: 100vh; background: var(--face); display: flex; flex-direction: column; }
+#title { background: linear-gradient(90deg, var(--title), var(--title2)); color: #fff; font-weight: bold; padding: 4px 8px; }
+#bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--lo); }
+#bar a { color: #000080; }
+kbd { font: 12px monospace; background: #fff; border: 1px solid var(--lo); padding: 0 3px; }
+button { font: inherit; padding: 4px 10px; background: var(--face); border: 2px solid; border-color: var(--hi) var(--lo) var(--lo) var(--hi); cursor: pointer; }
+button:active { border-color: var(--lo) var(--hi) var(--hi) var(--lo); }
+button:disabled { color: var(--lo); cursor: default; }
+main { padding: 8px; flex: 1; }
+.note { background: #ffffe1; border: 1px solid #b0a060; padding: 6px 10px; margin: 6px 0; }
+.alert { background: #8a1c1c; color: #fff; font-weight: bold; padding: 10px 12px; margin: 6px 0; }
+.info { margin: 4px 0; }
+.grades { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.grades button { min-width: 150px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pair figure, .one figure { margin: 0; background: #fff; border: 1px solid var(--lo); padding: 4px; }
+.pair img { width: 100%; max-height: 62vh; object-fit: contain; display: block; background: #222; }
+figcaption { font-size: 12px; padding-top: 3px; word-break: break-all; }
+.one canvas { max-width: 100%; max-height: 64vh; display: block; background: #222; }
+details { background: #fff; border: 1px solid var(--lo); padding: 6px 10px; margin: 8px 0; }
+details blockquote { margin: 4px 0 8px 12px; color: #333; font-style: italic; }
+table { border-collapse: collapse; background: #fff; font-size: 13px; }
+td, th { border: 1px solid var(--lo); padding: 2px 6px; text-align: left; }
+.wrongmaj { color: #fff; background: #8a1c1c; padding: 0 6px; }
+.tablewrap { overflow-x: auto; }
+#msg { padding: 4px 8px; border-top: 1px solid var(--lo); min-height: 1.6em; }
+#msg.err { color: #8a1c1c; font-weight: bold; }
+@media (max-width: 720px) { .pair { grid-template-columns: 1fr; } .grades button { min-width: 0; flex: 1 1 45%; } }
+.small { font-size: 12px; color: #333; }
+details h4 { margin: 10px 0 4px; }

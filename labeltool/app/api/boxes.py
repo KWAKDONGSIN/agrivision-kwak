@@ -35,7 +35,14 @@ TEAM_CLS = {"grape": "bunch"}              # 포도는 «송이» 단위 라벨,
 def team_box_path(who: str, fruit: str, stem: str) -> str | None:
     """팀원이 저장한 상자 파일의 경로를 찾는다."""
     d = dict(TEAM_BOX_DIRS).get(who)
-    return os.path.join(d, fruit, "all", "json", stem + ".json") if d else None
+    if not d:
+        return None
+    # 2026-09-29: 박성문은 09-28 에 `all/` → `추정상자/` 로 바꿈, 임성후는 아직 `all/` — 있는 쪽을 쓴다
+    for sub in ("추정상자", "all"):
+        p = os.path.join(d, fruit, sub, "json", stem + ".json")
+        if os.path.exists(p):
+            return p
+    return os.path.join(d, fruit, "all", "json", stem + ".json")
 
 
 def read_team_boxes(who: str, fruit: str, stem: str, w: int, h: int) -> Any:
@@ -227,6 +234,8 @@ def register(app: Any, ctx: Any) -> None:
         d = request.get_json(force=True, silent=True) or {}
         fruit, stem = d.get("fruit", ""), d.get("stem", "")
         check(fruit, stem)
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
         raw = d.get("boxes")
         if not isinstance(raw, list):
             return err_json("상자 목록(boxes)이 없습니다. 새로고침한 뒤 다시 저장해 주세요.", 400)
@@ -236,7 +245,7 @@ def register(app: Any, ctx: Any) -> None:
         except ValueError as e:
             return err_json(str(e), 400)
         rec = {"stem": stem, "fruit": fruit, "width": w, "height": h,
-               "by": (d.get("by") or "익명").strip()[:rules.NAME_MAX], "at": now_str(),
+               "by": d["by"].strip()[:rules.NAME_MAX], "at": now_str(),
                "note": (d.get("note") or "").strip()[:rules.NOTE_MAX], "boxes": boxes}
         p = box_path(fruit, stem)
         # 0919 사이클5 **2차 검수**(1차 열린 문제 7 · 실측 `cycle_5/stage2/r1_risks.py` A-5·A-6·A-9):
@@ -256,6 +265,8 @@ def register(app: Any, ctx: Any) -> None:
             with lock_for("boxes:%s:%s" % (fruit, stem)):
                 if os.path.exists(p):
                     os.remove(p)
+                from api import usercopy as _usercopy              # 261129 E12: 상자 전부 지움 = 되돌리기 → 내 이름별 사본에 «되돌림» 표시
+                _usercopy.mark_reverted(rec["by"], fruit, stem, ("boxes",))
             cc = ctx.get("clear_confirm")
             cleared = bool(cc and cc(fruit, stem, "boxes")[0])
             return jsonify({"ok": True, "n_boxes": 0, "dropped": dropped, "over": over,
@@ -267,6 +278,8 @@ def register(app: Any, ctx: Any) -> None:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(rec, f, ensure_ascii=False, indent=1)
             os.replace(tmp, p)
+            from api import usercopy as _usercopy                  # 261128: 잠금 안에서 이름별 사본
+            _usercopy.keep(rec["by"], fruit, stem, ("boxes",))
         # 0918 사이클4 결정 1: **저장 = 그 작업의 확정(수정함)**. 마스크 쪽 «수정본 저장» 과 같은
         # 규칙이다 — 사람이 상자를 손대어 저장했으면 그 사진의 상자는 «사람이 본 것» 이다.
         # 확정 칸은 `confirmed_boxes` 뿐이라 마스크 확정(`confirmed`)은 건드리지 않는다.

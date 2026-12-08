@@ -74,7 +74,7 @@ tests/_sandbox/
 | ② `exports.json` 의 `peach__after_writes` | ⑤ 의 쓰기가 끝난 뒤 한 번 더 내보낸 것(②  99 → **119**) | **실패** |
 | ③ `bundles.json` (15개) | 묶음별 통과/실패 수. **이번 실행에서 안 돌린 묶음은 경고**(`--only=` 로 돌리면 나머지가 비어 있는 것이 정상) | 실패 수가 늘거나 통과 수가 **줄면** 실패 |
 | ④ `code_sha256.json` (30개) | 정적 파일·서버 코드 sha256 | 경고만(리팩터하면 당연히 바뀐다) |
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
+| ⑤ `routes.json` (**118개**) | **① 이 지나지 않는 라우트 전부** — 읽기 GET·**쓰기 POST**·로그인(틀린 비밀번호·로그인 없이)·그림 바이트 지문 · 그리고 그 쓰기가 디스크에 남긴 것(`status.json`·`boxes/*.json`·`boxes_yolo/*.txt`·`boxes_all.json`·`masks_fixed`·`instances_fixed`·`excluded_list.txt`) | **실패** |
 
 **라우트 덮개: 37개 중 37개.** (2026-09-19 2차 검수 전에는 **11개**였습니다 — ① 은 GET 7개뿐이라
 `/api/boxes_export`·`/api/save_instances`·`/api/component`·중복 묶음 다섯 개 같은 **19개 라우트를

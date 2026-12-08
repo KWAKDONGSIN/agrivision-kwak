@@ -152,7 +152,9 @@ if (location.pathname === "/box") {
 
 const SAVEBTNS = "#btn-ok,#btn-ai,#btn-save,#btn-flag,#btn-exc,#numsave,#boxsave";
 document.addEventListener("click", (e) => {
-  if (e.target && e.target.closest && e.target.closest(SAVEBTNS)) ensureWho();
+  if (e.target && e.target.closest && e.target.closest(SAVEBTNS) && !ensureWho()) {
+    e.preventDefault(); e.stopImmediatePropagation();                // 이름이 없으면 단추의 저장·판정을 멈춘다
+  }
 }, true);
 
 })();

@@ -78,7 +78,7 @@ window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey) {
     if (e.key === "z" || e.key === "Z") { e.preventDefault(); if (S.numMode) numUndo(); else if (S.boxMode) boxUndo(); else $("#undo").click(); }
     else if (e.key === "y" || e.key === "Y") { e.preventDefault(); if (S.numMode) numRedo(); else if (S.boxMode) boxRedo(); else $("#redo").click(); }   // 0921 U3: 상자도 다시하기가 생겼다
-    else if (e.key === "s" || e.key === "S") { e.preventDefault(); if (S.numMode) saveInstances(); else if (S.boxMode) saveBoxes(); else doAction("fixed"); }
+    else if (e.key === "s" || e.key === "S") { e.preventDefault(); if (!ensureWho()) return; if (S.numMode) saveInstances(); else if (S.boxMode) saveBoxes(); else doAction("fixed"); }
     return;
   }
   if (S.numMode && numKey(e)) return;        // 모드가 켜져 있을 때만 X = 나누기 (상자 모드 토글과의 충돌 해결)

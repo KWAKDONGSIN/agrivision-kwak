@@ -56,7 +56,16 @@ def main():
     p = L.start()
     try:
         a = L.Api()
-        items = a.get("/api/list?fruit=%s&page_size=500" % FR)["items"]
+        # 2026-12-05: 복숭아는 10-03 색 초벌 저장 뒤 125장 모두 has_fixed 라 쓸 사진이 없다.
+        #   «고친 적 없는 사진 2장 이상 + AI 판정(ok/fixed) 사진 1장» 이 있는 과일을 앞에서부터 고른다.
+        global FR
+        for fr_try in [FR, "grape", "apple", "blueberry"]:
+            items = a.get("/api/list?fruit=%s&page_size=500" % fr_try)["items"]
+            nf = [r for r in items if not r.get("has_fixed")]
+            if len(nf) >= 2 and any(r["status"] in ("ok", "fixed") for r in nf):
+                FR = fr_try
+                break
+        print("  (쓰는 과일: %s)" % FR, flush=True)
         # AI 3회 검수가 이미 판정을 넣어 둔 사진을 쓰면 첫 저장이 그 판정을 `prev` 에 넣어 버려서
         # («맨 처음 것을 지킨다» 규칙) 뒤의 flag 가 prev 에 남지 못한다 — 그것도 규칙이므로
         # [나] 에서 따로 확인한다. 여기서는 **판정이 없는 사진**이 필요해서 한 장을 비운다.

@@ -6,17 +6,20 @@
 
 from __future__ import annotations
 from typing import Any
+import csv
 import os
 import threading
 
 from flask import abort, jsonify, request, send_file, send_from_directory, Response
 from PIL import Image
 
+from api import editver as _editver    # 261202 s0-a
 from api import counts as _counts
 from api import instances as _instances
-from core.paths import (APP_DIR, CACHE_DIR, DATASET, DATA_DIR, FRUITS, box_set, check,
+from core import conditions as _conditions    # 261129 E11: 실험 조건표
+from core.paths import (APP_DIR, CACHE_DIR, CANON_MANIFEST, DATASET, DATA_DIR, FRUITS, box_set, check,
                         fixed_path, fixed_set, gt_path, has_orig_gt, has_proposals, img_path,
-                        n_boxes_of, orig_gt_path, proposal_path, _prop_names, stem_set, stems_of)
+                        mtime_of, n_boxes_of, orig_gt_path, proposal_path, _prop_names, stem_set, stems_of)
 from core.status_store import read_status
 from core.util import as_int, err_json, now_str
 from domain import dupes as DUP
@@ -41,6 +44,40 @@ def dup_rep_ai_excluded(fruit: str, st: Any, dup: Any) -> Any:
                 out.add(rep)
                 break
     return out
+
+_canon_cache = {}
+
+
+def canon_excluded(fruit: str) -> Any:
+    """정본 manifest(`CANON_MANIFEST`, 읽기만)에서 그 과일의 (정본 제외 이름 집합, manifest 에 적힌 이름 전체 집합).
+    제외 = action 이 excluded_*. manifest 에 없는 사진은 정본 포함으로 치지 않는다(C06 지적6).
+    파일이 없거나 못 읽거나, fruit·stem·action 이 빈 줄이 하나라도 있거나(쓰다 잘린 파일), 그 과일 줄이 하나도 없으면 None.
+    파일이 바뀌면(mtime) 다시 읽는다."""
+    m = mtime_of(CANON_MANIFEST)
+    if m is None:
+        return None
+    hit = _canon_cache.get("all")
+    if hit is None or hit[0] != m:
+        out = {}
+        try:
+            with open(CANON_MANIFEST, encoding="utf-8-sig", newline="") as f:
+                rd = csv.DictReader(f)
+                if not {"fruit", "stem", "action"} <= set(rd.fieldnames or ()):
+                    return None
+                for r in rd:
+                    fr, st, ac = ((r[k] or "").strip() for k in ("fruit", "stem", "action"))
+                    if not (fr and st and ac):
+                        out = None
+                        break
+                    ex, listed = out.setdefault(fr, (set(), set()))
+                    listed.add(st)
+                    if ac.startswith("excluded"):
+                        ex.add(st)
+        except (OSError, csv.Error, UnicodeDecodeError):
+            return None
+        hit = _canon_cache["all"] = (m, out)
+    return hit[1].get(fruit) if hit[1] is not None else None
+
 
 def register(app: Any, ctx: Any) -> None:
     """라우트 9개를 붙인다."""
@@ -268,6 +305,25 @@ def register(app: Any, ctx: Any) -> None:
         })
 
 
+    # ---------------------------------------------------------------- API: 정본 제외 사진(0929 U03)
+    @app.route("/api/canon")
+    def api_canon():
+        """정본 manifest 에서 빠진 사진 **이름만** 준다 — 빠진 사유·AI 판정·점수는 주지 않는다(09-23 결정).
+        manifest 가 없거나 그 과일 줄이 없거나 빈 칸 줄이 있으면 available=false → 그림판은 예전처럼 전부 보인다.
+        included = manifest 에 있고 빠지지 않은 사진(C06). 툴에 있는데 둘 다 아닌 사진은 그림판이 «정본 확인 불가» 로 따로 센다."""
+        fruit = request.args.get("fruit", "")
+        if fruit not in FRUITS:
+            return err_json("과일 이름이 틀렸습니다.", 400)
+        hit = canon_excluded(fruit)
+        if hit is None:
+            return jsonify({"available": False, "excluded": [], "included": []})
+        ex, listed = hit
+        have = stem_set(fruit)
+        return jsonify({"available": True, "excluded": sorted(s for s in ex if s in have),
+                        "included": sorted(s for s in listed - ex if s in have),
+                        "manifest": os.path.basename(os.path.dirname(CANON_MANIFEST))})
+
+
     # ---------------------------------------------------------------- API: 한 장 상세
     @app.route("/api/item")
     def api_item():
@@ -322,6 +378,13 @@ def register(app: Any, ctx: Any) -> None:
             # 2026-09-25 C19 — 번호·이진 마스크 파일 지문(/instances 의 ETag 와 같은 값, stat 만).
             # 그림판 미리 받기가 «그새 파일이 바뀌었나» 를 at(초 단위) 말고 이것으로도 본다.
             "file_sig": _instances.inst_etag(fruit, stem, "auto"),
+            # 261129 E11: 실험 조건(none·sam·yolo·yolo+sam) — 조건표가 없으면 unassigned(화면은 예전과 같다)
+            "condition": _conditions.condition_of(fruit, stem),
+            # 261202 s0-a: 이 사진의 버전(사람이 고친 파일 셋의 지문). 저장 때 base_ver 로 돌려보내면
+            # 그 사이 남이 저장했을 때 서버가 409 로 막는다(api/editver.py).
+            "edit_ver": _editver.edit_ver(fruit, stem),
+            # 261202 s7: 조건표에 정해 둔 검토 방식(full · suspect_only) — 정하지 않았으면 ""
+            "review_mode": _conditions.review_mode_of(fruit, stem),
         })
 
 

@@ -25,6 +25,7 @@
         <hr>
         <button data-act="draft-add">모델 초벌: 빠진 열매만 더하기</button>
         <button data-act="draft-replace">모델 초벌로 전부 바꾸기</button>
+        <button data-act="draft-color">색 초벌로 바꾸기 (복숭아 · 잎에 가린 자리 지움)</button>
         <button data-act="split-gt">번호만 원본 정답으로 나누기 (칠한 모양 그대로)</button>
         <button data-act="split-draft">번호만 모델 초벌로 나누기 (칠한 모양 그대로)</button>
         <hr>
@@ -48,7 +49,7 @@
         <button data-act="zoom-in">확대 <kbd>+</kbd></button>
         <button data-act="zoom-out">축소 <kbd>-</kbd></button>
         <button data-act="zoom-100">실제 크기(100%) <kbd>1</kbd></button>
-        <button data-act="fit">가운데로 원래대로(화면에 맞추기) <kbd>0</kbd></button>
+        <button data-act="fit">가운데로 원래대로(화면에 맞추기) <kbd>2</kbd></button>
         <label class="row">색 진하기 <input id="alpha" type="range" min="10" max="90" value="50"></label>
       </div>
     </div>
@@ -65,10 +66,16 @@
         <kbd>S</kbd> ✨클릭 칠하기(열매를 누르면 AI 가 모양대로 칠함 · 같은 자리를 다시 누르면 다른 모양 · 끌어서 네모 = 그 안의 열매 · Shift+클릭 = 여기는 아님) ·
         <kbd>G</kbd> 비슷한 열매 한꺼번에 찾기(지금 색 열매와 크기·모양·색이 비슷한 것을 노란 테두리로 → 틀린 것은 눌러서 빼고 <kbd>Enter</kbd> 모두 받기 · <kbd>Esc</kbd> 취소)</p>
         <p><b>원본 보기</b> = 위 «👁 원본 보기» 단추 또는 <kbd>V</kbd> · <kbd>`</kbd>(1 왼쪽) 을 누르고 있는 동안만 사진만 보기</p>
-        <p>오른쪽 클릭 = 지우기(붓·올가미·채우기통 모두) · 마우스 휠·<kbd>+</kbd><kbd>-</kbd> = 확대/축소 · <kbd>0</kbd> 또는 오른쪽 아래 «⤢ 가운데로» = 사진 전체를 가운데로 · 스페이스를 누른 채 끌기 = 옮기기</p>
+        <p>오른쪽 클릭 = 지우기(붓·올가미·채우기통 모두) · 마우스 휠·<kbd>+</kbd><kbd>-</kbd> = 확대/축소 · <kbd>2</kbd> 또는 오른쪽 아래 «⤢ 가운데로» = 사진 전체를 가운데로 · 스페이스를 누른 채 끌기 = 옮기기</p>
         <p><kbd>N</kbd> 새 번호 · <kbd>[</kbd> <kbd>]</kbd> 붓 크기 · <kbd>Ctrl+Z</kbd> 되돌리기 · <kbd>Ctrl+S</kbd> 저장 · <kbd>Ctrl+Enter</kbd> 저장하고 다음 · <kbd>Esc</kbd> 메뉴 닫기·올가미 취소 · <kbd>A</kbd>/<kbd>D</kbd> 이전/다음 사진 · <kbd>C</kbd> 512 크롭 네모(AI 가 한 번에 보는 크기, 빨간색)</p>
-        <b>회색</b>
-        <p>원본에 칠해져 있지만 번호가 없는 곳입니다. 채우기통으로 누르면 번호가 붙습니다.</p>
+        <b>번호 안 붙은 칠 (회색)</b>
+        <p>원본에 칠해져 있지만 열매 번호가 없는 곳입니다. 팔레트에 회색 <b>?</b> 칸이 생기고, 아래 상태줄에 «번호 안 붙은 칠 있음» 이 뜹니다. 채우기통으로 누르면 번호가 붙습니다.</p>
+      </div>
+    </div>
+    <div class="menu"><button class="mbtn" aria-haspopup="true" aria-expanded="false">검토</button>
+      <div class="drop" id="reviewdrop">
+        <a href="/review/dup" target="_blank">중복 판정 (시험↔학습 닮은 쌍, Barz 4등급)</a>
+        <a href="/review/label" target="_blank">라벨 의심 (점수 낮은 사진, 틀림/맞음)</a>
       </div>
     </div>
     <div id="nav">
@@ -79,19 +86,23 @@
       <input id="q" placeholder="이름 찾기" size="10" aria-label="사진 이름 찾기 (Enter)">
       <label class="chk"><input type="checkbox" id="only-todo"> 안 한 것만</label>
       <label class="chk" title="카운팅 벤치마크용 표본(과일마다 늘 같은 100장, 이름으로 정해짐)만 보기"><input type="checkbox" id="only-sample"> 표본 100장만</label>
-      <select id="sort" aria-label="사진 순서" title="헷갈리는 순: 사람이 아직 확정 안 한 사진을 앞에, 그 안에서 «초벌 모델이 확신한 열매 수와 라벨 열매 수의 차이» 와 «초벌이 헷갈린 정도» 가 큰 사진부터"><option value="name">이름 순</option><option value="unc">헷갈리는 순</option></select>
+      <label class="chk" id="canon-lbl" hidden title="정본(통합 데이터셋 manifest)에 들어간 사진만 보기. 끄면 정본에서 빠진 사진도 흐린 글씨·«✕ 정본 제외» 로 보입니다. 진행률은 늘 정본 사진만 셉니다"><input type="checkbox" id="only-canon" checked> 정본만 보기</label>
+      <select id="sort" aria-label="사진 순서" title="헷갈리는 순: 사람이 아직 확정 안 한 사진을 앞에, 그 안에서 «초벌 모델이 확신한 열매 수와 라벨 열매 수의 차이» 와 «초벌이 헷갈린 정도» 가 큰 사진부터 · 촬영 순: 이름 속 번호를 숫자로 읽어 정렬(image1, image6, image11 …) — 이웃 장면끼리 붙어 나옵니다"><option value="name">이름 순</option><option value="shot">촬영 순</option><option value="unc">헷갈리는 순</option></select>
       <div class="menu" id="dupmenu" hidden><button class="mbtn" id="dupbtn" aria-haspopup="true" aria-expanded="false" title="거의 같은 사진(연속 스냅샷) 묶음 — 눌러서 보기·«대표만 남기기»"></button>
         <div class="drop" id="dupdrop"></div></div>
+      <span id="susbox" title="261202: 모델 초벌의 열매별 신뢰도가 기준보다 낮은 열매만 차례로 보기(깜빡임). 초벌을 불러온 뒤에 켜집니다"><button id="sus-on" aria-pressed="false" disabled>신뢰도 정보 없음</button><button id="sus-prev" title="이전 의심 열매" hidden>◀</button><button id="sus-next" title="다음 의심 열매" hidden>▶</button><label class="chk" id="sus-thr-lbl" hidden>기준 <input id="sus-thr" type="number" min="0.05" max="0.95" step="0.05" value="0.5" aria-label="신뢰도 기준(이보다 낮으면 의심)"></label></span>
       <button id="orig" aria-pressed="false" title="원본 보기: 색·번호를 숨기고 사진만 봅니다 (` 키를 누르고 있는 동안만 보기도 됩니다)">👁 원본 보기</button>
       <button id="save" class="primary" title="Ctrl+S">저장</button>
     </div>
   </div>
   <div id="rule" hidden></div>
+  <div id="presence" role="status" aria-live="polite" hidden></div>
 
   <div id="body">
     <div id="toolbox">
       <div id="tools">
         <button aria-pressed="false" data-tool="lasso" title="올가미 (L): 테두리를 그리면 안을 칠함">➰<span>올가미</span></button>
+        <button aria-pressed="false" data-tool="magnet" title="자동 올가미 (M): 테두리 근처를 클릭하면 색 경계를 따라 선이 붙음">🧲<span>자동 올가미</span></button>
         <button aria-pressed="false" data-tool="zoom" title="돋보기 (Z): 클릭 확대 · 오른쪽 클릭 축소">🔍<span>돋보기</span></button>
         <button aria-pressed="false" data-tool="eraser" title="지우개 (E)">🧽<span>지우개</span></button>
         <button aria-pressed="false" data-tool="fill" title="채우기통 (F): 칠한 덩어리를 누르면 지금 색이 됨">🪣<span>채우기</span></button>
@@ -111,7 +122,7 @@
         <button data-act="zoom-out" title="축소 (- 키 · 휠 아래로)">－</button>
         <button data-act="zoom-100" id="zpct" title="눌러서 실제 크기(100%) · 1 키">100%</button>
         <button data-act="zoom-in" title="확대 (+ 키 · 휠 위로)">＋</button>
-        <button data-act="fit" class="fitbtn" title="사진 전체를 가운데에 맞추기 (0 키)">⤢ 가운데로</button>
+        <button data-act="fit" class="fitbtn" title="사진 전체를 가운데에 맞추기 (2 키)">⤢ 가운데로</button>
       </div>
     </div>
   </div>

@@ -34,6 +34,16 @@ WANT = {"peach": "team:박성문", "grape": "certh_gt" if GRAPE_ON else "cc4",
         "apple": "gt_numbers", "blueberry": "team:박성문"}
 
 
+# 🔴 2026-09-28 T03: 복숭아 `210629-t1-01`(09-23)·사과 `20150919_174151_image1`(09-24)에 사람이 고친
+#    번호본 `instances_fixed/<stem>.png` 가 생겨 서버가 `human_fixed` 를 준다 — «사람 것이 늘 먼저»
+#    (`app/api/instances.py seed_source_of`) 라 그것이 맞다. 손으로 적은 기대값은 또 낡으므로
+#    **모래상자 자료에 그 파일이 있는지 읽어서** 정한다(GRAPE_ON 과 같은 방식).
+def want_of(fruit, stem):
+    if os.path.exists(os.path.join(M.SB, "data", fruit, "instances_fixed", stem + ".png")):
+        return "human_fixed"
+    return WANT[fruit]
+
+
 def chip(b):
     return L.ev(b, "(()=>{const e=document.querySelector('#cnts');"
                    "return e?{t:e.textContent,c:e.className,tip:e.title}:null})()")
@@ -56,7 +66,8 @@ def one_fruit(b, api, fruit, view):
     item = api.get("/api/item?fruit=%s&stem=%s" % (fruit, __import__("urllib.parse", fromlist=["x"]).quote(stem)))
     cn = item.get("counts") or {}
     ss = cn.get("seed_source")
-    L.chk("%s: 서버 seed_source = %s" % (tag, WANT[fruit]), ss == WANT[fruit], ss)
+    want = want_of(fruit, stem)
+    L.chk("%s: 서버 seed_source = %s" % (tag, want), ss == want, ss)
     L.chk("%s: /api/item 의 옛 n_inst 가 counts.instances 와 같다" % tag,
           item.get("n_inst") == cn.get("instances"), (item.get("n_inst"), cn.get("instances")))
     # ── 개수 칸 (어느 작업에서도 늘 보여야 한다)

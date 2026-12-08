@@ -21,6 +21,7 @@ import json
 import math
 import os
 import threading
+import re as _re
 import time
 
 import numpy as np
@@ -28,6 +29,7 @@ from flask import Response, jsonify, request
 from PIL import Image
 
 from core import paths
+from core import conditions as _conditions   # 261129 E11: 실험 조건표(없으면 unassigned)
 from domain import dupes as DUP
 from domain import rules
 from domain.maskio import (ids_of, load_mask_bool,
@@ -59,9 +61,29 @@ PARK = "/data/project/2026summer/platform/work/park_seongmoon"
 #       · `cycles/260917_신기능/cycle_5/stage1/live_c5.py` 와 `cycle_6_n6/stage1/live_c5.py` 의 포도 두 줄
 #       · `cycles/260917_신기능/cycle_3/stage1/count_table.json` 포도 10줄의 `seed_after_expect_cnt4`
 #     (복숭아는 **켠 채로** 둔다 — 복숭아 번호본은 교수님 확인 대상이 아니다)
-SEED_DIRS = {"blueberry": os.path.join(PARK, "bbox_outputs/blueberry/all/instance_maps"),
-             "peach": os.path.join(PARK, "bbox_outputs/peach/all/instance_maps")}
+# 2026-09-29: 박성문이 09-28 19:02 에 `all/` 을 `추정상자/` 로 이름을 바꿈(내용 같음, README «추가 (2026-09-12)» 표)
+SEED_DIRS = {"blueberry": os.path.join(PARK, "bbox_outputs/blueberry/추정상자/instance_maps"),
+             "peach": os.path.join(PARK, "bbox_outputs/peach/추정상자/instance_maps")}
 #            "grape": os.path.join(DUP.DATA_DIR, "grape", "instances_seed")   ← 교수님 확인 8번 뒤에 되살릴 줄
+
+# 2026-09-29 C03(Codex 지적8): 새 이름 폴더가 있어도 그 안에 **읽을 파일**이 없을 수 있다(부분 복사·
+# 옛 사본). 그래서 폴더가 아니라 파일 하나마다 «새 이름 경로 → 없으면 옛 이름 경로» 로 고른다.
+PARK_RENAMED = {"추정상자": "all", "정답상자": "gt_boxes", "사과 bbox전 instance 라벨 점검": "apple_check"}
+
+
+def park_pick(p: Any) -> Any:
+    """새 이름 경로 p 가 있으면 p, 없고 옛 이름으로 바꾼 경로가 있으면 그것, 둘 다 없으면 p."""
+    if not p or os.path.exists(p):
+        return p
+    old = os.sep.join(PARK_RENAMED.get(x, x) for x in str(p).split(os.sep))
+    return old if old != str(p) and os.path.exists(old) else p
+
+
+def seed_png(fruit: str, stem: str) -> Any:
+    """번호 초벌 png 경로(없으면 None) — SEED_DIRS 새 이름 먼저, 없으면 옛 이름."""
+    d = SEED_DIRS.get(fruit)
+    sp = d and park_pick(os.path.join(d, stem + ".png"))
+    return sp if sp and os.path.exists(sp) else None
 
 # 초벌이 «무엇에서» 나왔나 — 화면·API·counts.csv·README 가 **같은 낱말**을 쓰도록 이름을 한 곳에.
 # (M1: 화면과 API 에 `seed_source` 를 표시한다. `team:<이름>` 은 상자 초벌의 `source` 와 같은 꼴이다)
@@ -70,7 +92,8 @@ SEED_SOURCE = {"blueberry": "team:박성문", "peach": "team:박성문", "grape"
 KIND_SOURCE = {"fixed": "human_fixed", "gt": "gt_numbers"}
 CC4 = "cc4"                  # 번호가 아예 없어 이진 마스크를 4-연결로 센 것(ndimage.label 기본값)
 
-ERROR_CSV = {"apple": os.path.join(PARK, "apple_check/confirmed_errors.csv")}
+# 2026-09-29: `apple_check/` → `사과 bbox전 instance 라벨 점검/`(박성문 09-28 정리) — 읽을 때 park_pick 으로 고른다
+ERROR_CSV = {"apple": os.path.join(PARK, "사과 bbox전 instance 라벨 점검", "confirmed_errors.csv")}
 
 
 # ponytail: DATA_DIR·원본 폴더는 dupes 를 그대로 믿는다(server.py 의 ctx["DATA_DIR"]·gt_path 와 같은 값).
@@ -91,9 +114,8 @@ def source_of(fruit: str, stem: str, allow_fixed: bool=True) -> Any:
         p = inst_fixed_path(fruit, stem)
         if os.path.exists(p):
             return p, "fixed"
-    d = SEED_DIRS.get(fruit)
-    sp = d and os.path.join(d, stem + ".png")
-    if sp and os.path.exists(sp):
+    sp = seed_png(fruit, stem)
+    if sp:
         return sp, "seed"
     g = os.path.join(DUP.dataset_for(fruit), fruit, "masks", stem + ".png")
     if os.path.exists(g):
@@ -121,8 +143,7 @@ def seed_source_of(fruit: str, stem: str) -> Any:
     """
     if os.path.exists(inst_fixed_path(fruit, stem)):
         return KIND_SOURCE["fixed"]
-    d = SEED_DIRS.get(fruit)
-    if d and os.path.exists(os.path.join(d, stem + ".png")):
+    if seed_png(fruit, stem):
         return SEED_SOURCE.get(fruit, "team:박성문")
     return KIND_SOURCE["gt"] if has_numbers(fruit) else CC4
 
@@ -199,11 +220,9 @@ def _src_path(fruit, stem):
     p = inst_fixed_path(fruit, stem)
     if os.path.exists(p):
         return p
-    d = SEED_DIRS.get(fruit)
-    if d:
-        sp = os.path.join(d, stem + ".png")
-        if os.path.exists(sp):
-            return sp
+    sp = seed_png(fruit, stem)
+    if sp:
+        return sp
     g = os.path.join(DUP.dataset_for(fruit), fruit, "masks", stem + ".png")
     return g if os.path.exists(g) else None
 
@@ -404,8 +423,7 @@ _inst_cache_guard = threading.Lock()
 
 def inst_etag(fruit: str, stem: str, layer: str) -> str:
     """이 사진·layer 의 /instances 응답 지문(파일을 열지 않고 stat 만 한다)."""
-    d = SEED_DIRS.get(fruit)
-    ps = (inst_fixed_path(fruit, stem), d and os.path.join(d, stem + ".png"),
+    ps = (inst_fixed_path(fruit, stem), seed_png(fruit, stem),
           os.path.join(DUP.dataset_for(fruit), fruit, "masks", stem + ".png"),
           os.path.join(DUP.DATA_DIR, fruit, "masks_fixed", stem + ".png"))
     parts = [layer]
@@ -512,6 +530,8 @@ def register(app: Any, ctx: Any) -> None:
         d = request.get_json(force=True, silent=True) or {}
         fruit, stem = d.get("fruit", ""), d.get("stem", "")
         check(fruit, stem)
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
         g = gt_path(fruit, stem)
         if not os.path.exists(g):
             return err_json("이 사진은 원본 마스크가 없습니다. 담당자에게 알려 주세요.", 404)
@@ -553,6 +573,8 @@ def register(app: Any, ctx: Any) -> None:
                                 "blocked": "instances_zero"}), 400
             write_u16_atomic(p, arr)
             save_mask_atomic(fixed_path(fruit, stem), (arr > 0) | keep)   # 번호가 있던 화소만 뺀다
+            from api import usercopy as _usercopy                  # 261128: 잠금 안에서 이름별 사본(가져오기 순환 피하려고 여기서)
+            _usercopy.keep(d.get("by"), fruit, stem, ("instances_fixed", "masks_fixed"))
             # ── 0917 ab사이클2 P2: 전에는 status 를 무조건 fixed 로, 메모를 «번호 편집» 으로
             # **덮어썼다.** 그래서 3차 판정의 flag(«사람 확인 필요 … 후보 좌표») 68장은 사람이
             # 번호를 한 번 저장하는 순간 왜 flag 였는지가 사라지고, exclude 였던 사진은 fixed 가
@@ -593,7 +615,7 @@ def register(app: Any, ctx: Any) -> None:
                 note = (note + " · (이전) " + keep_note)[:rules.NOTE_MAX]
             # exclude·flag 는 «이 사진을 어떻게 쓸지» 에 대한 판정이라 번호 편집이 뒤집지 않는다.
             new_status = rules.status_after_instance_save(prev_status)
-            st = update_status(fruit, stem, new_status, (d.get("by") or "익명")[:rules.NAME_MAX], note[:rules.NOTE_MAX])
+            st = update_status(fruit, stem, new_status, d["by"].strip()[:rules.NAME_MAX], note[:rules.NOTE_MAX])
             if "prev" in before:
                 st["prev"] = before["prev"]            # 두 번째 저장에서도 «맨 처음» 것을 지킨다
             elif prev_status != "unreviewed" or prev_note:
@@ -607,7 +629,7 @@ def register(app: Any, ctx: Any) -> None:
             # ⚠ 반드시 write_status_entry **뒤**에 — 그 함수는 항목을 통째로 덮어쓰기 때문이다.
             conf = ctx.get("confirm_status")
             if conf:
-                conf(fruit, [(stem, "fixed")], (d.get("by") or "익명")[:rules.NAME_MAX], note[:rules.NOTE_MAX], "instances")
+                conf(fruit, [(stem, "fixed")], d["by"].strip()[:rules.NAME_MAX], note[:rules.NOTE_MAX], "instances")
         return jsonify({"ok": True, "n_instances": int(ids.size),
                         "max_id": int(ids.max()) if ids.size else 0,
                         # N6: 전경인데 번호가 없어 이진본에 그대로 둔 화소
@@ -628,12 +650,16 @@ def register(app: Any, ctx: Any) -> None:
         d = request.get_json(force=True, silent=True) or {}
         fruit, stem = d.get("fruit", ""), d.get("stem", "")
         check(fruit, stem)
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
         removed = []
         with lock_for("inst:%s:%s" % (fruit, stem)):
             for p in (inst_fixed_path(fruit, stem), fixed_path(fruit, stem)):
                 if os.path.exists(p):
                     os.remove(p)
                     removed.append(os.path.basename(os.path.dirname(p)))
+            from api import usercopy as _usercopy                  # 261129 E12: 내 이름별 사본에 «되돌림» 표시(가져오기 순환 피하려고 여기서)
+            _usercopy.mark_reverted(d.get("by"), fruit, stem, ("instances_fixed", "masks_fixed"))
             # 편집 기록만 남고 파일은 이미 없는 사진(고치기 전 판이 만든 상태)도 치워야 한다.
             before = DUP.read_status(fruit).get(stem) or {}
             had_record = bool(before.get("instances_edited")) or ("instance_counts" in before)
@@ -645,7 +671,7 @@ def register(app: Any, ctx: Any) -> None:
             prev = before.get("prev") if isinstance(before.get("prev"), dict) else None
             st = update_status(fruit, stem,
                                (prev or {}).get("status") or "unreviewed",
-                               (prev.get("by") if prev else None) or (d.get("by") or "익명")[:rules.NAME_MAX],
+                               (prev.get("by") if prev else None) or d["by"].strip()[:rules.NAME_MAX],
                                (prev or {}).get("note") if prev else "번호 편집 되돌림")
             # ponytail: update_status 가 쓴 «편집 기록이 아직 남은» 항목을 곧바로 덮어써서 지운다.
             # 두 번 쓰는 사이(같은 inst 자물쇠 안이지만 status 자물쇠는 놓은 상태)에 다른 요청이
@@ -674,8 +700,10 @@ def register(app: Any, ctx: Any) -> None:
         check(fruit, stem)
         if d.get("action") not in ("save", "exclude"):
             return err_json("action 은 save 나 exclude 입니다.", 400)
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
         row = {"at": now_str(), "fruit": fruit, "stem": stem, "action": d["action"],
-               "by": str(d.get("by") or "익명")[:rules.NAME_MAX]}
+               "by": d["by"].strip()[:rules.NAME_MAX]}
         for k in wl_nums:
             try:
                 v = float(d.get(k) or 0)
@@ -684,11 +712,83 @@ def register(app: Any, ctx: Any) -> None:
             # 0925 C24: NaN·Infinity 는 0 으로(NaN 은 min/max 를 빠져나가 int() 500·비표준 JSON 이 된다)
             v = min(max(v, 0.0), 1e6) if math.isfinite(v) else 0.0     # 이상한 값은 0~1e6 으로 자른다
             row[k] = round(v, 1) if k.endswith("_s") else int(v)   # 초는 소수 한 자리, 횟수·번호 수는 정수
+        # 0929 U02: 고친 것 0번(edits 0) 저장 = «확인만». 저장은 막지 않고 기록만 나눈다(적대적 사용자 시험 U02)
+        # 0929 C04: 그림판이 «마지막 저장 칠과 다른가»(changed)를 보내면 그것으로 — undo·원본 다시 불러오기도 고침이 된다
+        if row["action"] == "save":
+            if isinstance(d.get("changed"), bool):
+                row["changed"] = d["changed"]
+                row["kind"] = "edit" if d["changed"] else "confirm_only"
+            else:
+                row["kind"] = wl_kind(row)
+        # 0929 C05: 그림판이 못 보낸 기록을 다음 저장 때 같은 id 로 다시 보낸다 — 앞서 닿았던 id 면 또 적지 않는다
+        rid = d.get("id")
+        rid = rid.strip()[:40] if isinstance(rid, str) and rid.strip() else None
+        if rid:
+            row["id"] = rid
+        # 261129 E11: 그 사진에 불러온 모델 초벌 폴더(draft·draft_v2·draft_v3·draft_color, 여럿이면 +) — 없으면 none
+        dv = d.get("draft_version")
+        row["draft_version"] = dv if isinstance(dv, str) and _re.fullmatch(r"[a-z0-9_+]{1,60}", dv) else "none"
+        # 261129 E11: 실험 조건은 화면이 아니라 서버의 조건표로 정한다(표가 없으면 unassigned)
+        row["condition"] = _conditions.condition_of(fruit, stem)
+        # 261202 s7: 이 사진을 어떻게 검토했나 — full(전부 봄, 기본) · suspect_only(«의심 열매만 보기» 를 켰음).
+        #   화면이 안 보내면(예전 화면) full. 조건표에 정해 둔 방식은 review_mode_assigned 로 따로 남긴다.
+        rm = d.get("review_mode")
+        row["review_mode"] = rm if rm in _conditions.REVIEW_MODES else "full"
+        rma = _conditions.review_mode_of(fruit, stem)
+        if rma:
+            row["review_mode_assigned"] = rma
         os.makedirs(os.path.dirname(worklog), exist_ok=True)
         with lock_for("worklog"):
+            if rid and rid in wl_seen_ids():
+                return jsonify({"ok": True, "dup": True})
             with open(worklog, "a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            if rid:
+                wl_ids.add(rid)
         return jsonify({"ok": True})
+
+    wl_ids = set()
+    wl_ids_loaded = []
+
+    def wl_seen_ids():
+        """worklog 에 이미 있는 id — 처음 한 번만 파일을 읽고 그 뒤로는 적을 때마다 더한다(잠금 안에서 부른다)."""
+        if not wl_ids_loaded:
+            if os.path.exists(worklog):
+                with open(worklog, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            i = json.loads(line).get("id")
+                        except (ValueError, AttributeError):
+                            continue
+                        if i:
+                            wl_ids.add(i)
+            wl_ids_loaded.append(True)
+        return wl_ids
+
+    def wl_kind(row):
+        """저장 한 줄의 종류 — kind 가 없는 09-29 전 기록은 edits 로 다시 센다."""
+        return row.get("kind") or ("confirm_only" if not row.get("edits") else "edit")
+
+    @app.route("/api/worklog_kinds")
+    def api_worklog_kinds():
+        """0929 U02: 과일의 사진마다 «고침»(edits>0 저장이 한 번이라도) / «확인만»(저장했지만 늘 edits 0).
+        worklog 에 저장 줄이 없는 사진(09-25 C18 전·옛 툴 저장)은 빠진다 — 그림판이 «기록 없음» 으로 센다."""
+        fruit = request.args.get("fruit", "")
+        if fruit not in fruits:
+            return err_json("과일 이름이 잘못됐습니다.", 400)
+        by_stem = {}
+        if os.path.exists(worklog):
+            with open(worklog, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("fruit") != fruit or r.get("action") != "save":
+                        continue
+                    s = r.get("stem", "")
+                    by_stem[s] = "edit" if by_stem.get(s) == "edit" else wl_kind(r)
+        return jsonify({"ok": True, "by_stem": by_stem})
 
     @app.route("/api/instance_errors")
     def api_instance_errors():
@@ -696,7 +796,7 @@ def register(app: Any, ctx: Any) -> None:
         fruit = request.args.get("fruit", "")
         if fruit not in fruits:
             return err_json("과일 이름이 잘못됐습니다.", 400)
-        p = os.environ.get("LABELTOOL_ERROR_CSV_" + fruit.upper()) or ERROR_CSV.get(fruit)
+        p = os.environ.get("LABELTOOL_ERROR_CSV_" + fruit.upper()) or park_pick(ERROR_CSV.get(fruit))
         if not p or not os.path.exists(p):
             return jsonify({"ok": True, "rows": [], "by_stem": {}, "source": p})
         import csv

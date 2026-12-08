@@ -12,6 +12,8 @@
   domain/rules.py       데이터 규칙(이름 있는 함수) — 규칙표가 여기를 가리킨다
   domain/dupes.py       근접 중복 묶음
   api/*.py              주소(라우트). 각 파일이 `register(app, ctx)` 하나를 갖는다
+  api/review.py         0928 사람 판정 화면 /review/dup(Barz 중복)·/review/label(라벨 의심)
+  api/presence.py       0928 T04 같은 사진을 먼저 연 사람 알림(메모리에만, 저장은 안 막음)
 
 - Flask, 0.0.0.0:5111 (환경변수 LABELTOOL_PASSWORD 가 있으면 공용 비밀번호 게이트가 켜진다)
 - 팀 표준 데이터셋은 **읽기 전용**. 사람이 고친 마스크는 data/<fruit>/masks_fixed/ 에만 쓴다.
@@ -20,6 +22,7 @@
 실행: bash app/run.sh
 """
 import os
+import sys
 
 from flask import Flask
 from PIL import Image
@@ -33,7 +36,11 @@ from api import export as api_export
 from api import instances as api_instances
 from api import masks as api_masks
 from api import photos as api_photos
+from api import presence as api_presence
+from api import review as api_review
 from api import team_review as api_team_review
+from api import usercopy as api_usercopy
+from api import editver as api_editver      # 261202 s0-a: 같은 사진 동시 저장 막기(버전 검사)
 from core import auth, paths, status_store, util
 from core.auth import LABELTOOL_PASSWORD
 from core.paths import (CACHE_DIR, DATASET, DATA_DIR, FRUITS, MAX_UPLOAD_BYTES, check,
@@ -71,7 +78,8 @@ CTX = {
 auth.register(app, CTX)
 util.register_errors(app)
 for _mod in (api_photos, api_masks, api_boxes, api_instances, api_counts,
-             api_dupes, api_export, api_dashboard, api_team_review, api_ai):
+             api_dupes, api_export, api_dashboard, api_team_review, api_ai, api_review, api_presence,
+             api_usercopy, api_editver):
     _mod.register(app, CTX)
 
 
@@ -92,4 +100,11 @@ if __name__ == "__main__":
           flush=True)
     # 0918 사이클2: 모래상자는 «127.0.0.1 만» 열어야 한다(남이 실수로 들어오지 못하게).
     # 환경변수 HOST 를 주지 않으면 예전과 똑같이 0.0.0.0 이다 — 실서버 동작은 안 바뀐다.
-    app.run(host=os.environ.get("HOST", "0.0.0.0"), port=port, threaded=True, debug=False)
+    host = os.environ.get("HOST", "0.0.0.0")
+    # 261128: 서버 재설치 뒤 env 파일이 없으면 비밀번호 없이 바깥에 열리던 것을 막는다.
+    # 내 컴퓨터(127.0.0.1)에서만 열 때나 LABELTOOL_ALLOW_OPEN=1 을 일부러 줄 때만 비밀번호 없이 뜬다.
+    if not LABELTOOL_PASSWORD and host not in ("127.0.0.1", "localhost", "::1") \
+            and os.environ.get("LABELTOOL_ALLOW_OPEN") != "1":
+        sys.exit("[라벨링툴] 비밀번호 없이 바깥(%s)에 열 수 없습니다. ~/.council/labeltool.env 에 "
+                 "LABELTOOL_PASSWORD=... 를 넣고 다시 켜세요." % host)
+    app.run(host=host, port=port, threaded=True, debug=False)

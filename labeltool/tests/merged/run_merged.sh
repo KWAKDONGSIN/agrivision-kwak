@@ -13,7 +13,7 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TESTS="$(dirname "$HERE")"
 T="$(dirname "$TESTS")"
-: "${PY:=/home/kds0206/.conda/envs/kwak/bin/python}"
+: "${PY:=/home/kds0206/miniconda3/envs/kwak/bin/python}"
 SRC_TOOLS=/data/project/2026summer/kds0206/semantic-segmentation/tools
 SRC=$SRC_TOOLS/tests_merged_260918
 MIRROR=$TESTS/_sandbox/merged
@@ -64,7 +64,7 @@ cd "$MIRROR/tests_merged_260918"
 rc=0; SP=0; SF=0
 for t in test_build_merged.py stage2/test_fixes_m2.py stage3/test_fixes_m3.py \
          stage4/test_confirm_kinds.py stage5/test_spec.py stage5/test_fix_m5c.py \
-         counts/test_counts.py; do
+         counts/test_counts.py psm_paths/test_psm_paths.py; do
   [ -f "$t" ] || { echo "### $t : 없음(건너뜀)"; continue; }
   log="$MIRROR/$(echo "$t" | tr '/' '_').log"
   s=$(date +%s)

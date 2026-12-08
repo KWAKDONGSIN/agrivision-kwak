@@ -53,6 +53,23 @@ Object.assign(S, {
   errBy: {}, errRows: [], errFruit: null
 });
 
+/* 261202 s0-b 붓질 세대 시작 */
+/* 🔴 «저장 안 된 붓질» 깃발(S.edDirty)을 올릴 때마다 세대(S.edGen)를 하나씩 올린다.
+   저장 길(counts.js doAction)은 시작할 때 세대를 기억해 두었다가, 서버 답이 왔을 때 **그 사이 세대가
+   그대로일 때만** 깃발을 내린다 — 저장하는 1~2초 사이에 그은 붓질이 깃발과 함께 사라지지 않게
+   (Z3 교차검토 §1-B · tests/sim/savegen_sim.js). 깃발을 올리는 자리가 40군데가 넘어(dirtymark.js 머리말)
+   그 자리마다 고치지 않고, 깃발 자체에 붙였다. 읽는 쪽(S.edDirty)은 예전과 똑같다. */
+(function (o) {
+  let on = !!o.edDirty;
+  o.edGen = o.edGen || 0;
+  Object.defineProperty(o, "edDirty", {
+    get() { return on; },
+    set(v) { on = !!v; if (on) o.edGen++; },
+    enumerable: true, configurable: true
+  });
+})(S);
+/* 261202 s0-b 붓질 세대 끝 */
+
 const FRUIT_KO = { apple: "사과", blueberry: "블루베리", grape: "포도", peach: "복숭아" };
 
 function statusKo(s) {

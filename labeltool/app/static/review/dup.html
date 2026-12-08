@@ -1,0 +1,90 @@
+<!doctype html>
+<!-- 중복 판정 화면 — 시험↔학습 가장 가까운 쌍(또는 팀 목록 쌍, W4)을 사람이 Barz & Denzler 2020 4등급으로 판정 (2026-09-28) -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>중복 판정</title>
+<link rel="stylesheet" href="/static/review/review.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<div id="win">
+  <div id="title">중복 판정 — <span id="srctitle">시험 사진과 가장 가까운 학습 사진</span></div>
+  <div id="bar">
+    <label>판정자 <input id="who" size="10" placeholder="이름" aria-label="판정자 이름"></label>
+    <label>쌍 출처 <select id="src" aria-label="쌍 출처">
+      <option value="dup">시험↔학습 Barz 후보</option>
+      <option value="team">팀 목록: 박성문 사과</option>
+    </select></label>
+    <label><span id="fruitlabel">과일</span> <select id="fruit" aria-label="과일·목록"></select></label>
+    <label id="hidebox" hidden title="Barz 는 사람이 사진만 보고 등급을 매깁니다. 숫자는 판정한 뒤 공개합니다."><input type="checkbox" id="hidenum" checked> 판정 전 숫자 가리기</label>
+    <span id="prog"></span>
+    <span id="run"></span>
+    <span id="ver" title="판정 재료 CSV 의 sha1 앞 12자 — 재료가 바뀌면 판정도 새로 셉니다"></span>
+    <button id="undo" title="내 마지막 판정 되돌리기 (Ctrl+Z · Backspace)">↶ 되돌리기</button>
+    <a id="sumlink" href="/api/review/dup/summary.csv" title="묶음(과일·목록)마다 등급별 판정 수·판정자 수·멈춤">집계 CSV</a> ·
+    <a href="/" target="_blank">그림판</a> · <a href="/review/label">라벨 의심</a>
+  </div>
+  <main>
+    <div id="notready" class="note" hidden></div>
+    <div id="stop" class="alert" role="alert" hidden></div>
+    <div id="done" class="note" hidden></div>
+    <div id="revealed" class="info small" hidden></div>
+    <div id="card" hidden>
+      <div class="info" id="pinfo"></div>
+      <div class="info small" id="teaminfo" hidden></div>
+      <div id="loadfail" class="alert" role="alert" hidden></div>
+      <div class="grades">
+        <button data-grade="exact" title="1">1 · Exact Duplicate<br><small>거의 모든 픽셀이 같음</small></button>
+        <button data-grade="near" title="2">2 · Near-Duplicate<br><small>같은 한 번의 촬영, 후처리만 다름</small></button>
+        <button data-grade="similar" title="3">3 · Very Similar<br><small>다른 사진인데 한눈엔 구분 안 됨</small></button>
+        <button data-grade="different" title="4">4 · Different<br><small>위 셋이 아님</small></button>
+      </div>
+      <div class="pair">
+        <figure><img id="img-test" alt="시험 사진"><figcaption id="cap-test"></figcaption></figure>
+        <figure><img id="img-train" alt="학습 사진"><figcaption id="cap-train"></figcaption></figure>
+      </div>
+    </div>
+    <details id="fixbox">
+      <summary>내 판정 고치기 (<span id="fixn">0</span>)</summary>
+      <p>이미 판정한 쌍의 등급을 바꿉니다. Different 연속 수는 거리순 목록 기준으로 다시 셉니다.</p>
+      <table id="fix"><thead><tr><th>순위</th><th>쌍 (시험 ↔ 학습)</th><th>내 등급</th></tr></thead><tbody></tbody></table>
+    </details>
+    <details id="help">
+      <summary>도움말 · 근거 논문 (Barz &amp; Denzler 2020)</summary>
+      <p>시험 사진마다 학습 사진 중 특징(학습된 CNN 의 GAP 특징, L2 정규화)이 가장 가까운 한 장을 짝지었고, 거리가 가까운 쌍부터 한 쌍씩 나옵니다.
+      둘을 보고 아래 네 등급 중 하나를 누릅니다. 단축키 <kbd>1</kbd>~<kbd>4</kbd>, 되돌리기 <kbd>Ctrl+Z</kbd> 또는 <kbd>Backspace</kbd>.</p>
+      <p><b>1 Exact Duplicate(완전 같음)</b> — 두 사진의 거의 모든 픽셀이 같다.</p>
+      <blockquote>"Exact Duplicate: Almost all pixels in the two images are approximately identical."</blockquote>
+      <p><b>2 Near-Duplicate(같은 촬영)</b> — 같은 카메라 한 번에서 나온 사진. 색·자르기·크기 같은 후처리만 다르다.</p>
+      <blockquote>"Near-Duplicate: The content of the images is exactly the same, i.e., both originated from the same camera shot. However, different post-processing might have been applied to this original scene, e.g., color shifts, translations, scaling etc."</blockquote>
+      <p><b>3 Very Similar(아주 닮음)</b> — 내용은 다르지만 너무 닮아서 두 번 봐야 차이가 보인다.</p>
+      <blockquote>"Very Similar: The contents of the two images are different, but highly similar, so that the difference can only be spotted at the second glance."</blockquote>
+      <p><b>4 Different(다름)</b> — 위 셋 어디에도 안 들어간다.</p>
+      <blockquote>"Different: The pair does not belong to any other category."</blockquote>
+      <p><b>멈춤 규칙</b> — 한 판정자가 한 과일에서 거리순으로 판정해 가다 Different 가 <b>20개 연속</b>이면 그 과일 판정을 멈춥니다. 뒤쪽은 거리가 더 멀어 다른 사진일 가능성이 높기 때문입니다.
+      연속 수는 누른 순서가 아니라 거리순 목록 위에서 셉니다. 그래서 서버는 «거리순 다음 쌍» 판정만 받고, 이미 판정한 쌍은 아래 «내 판정 고치기» 로 바꿉니다.</p>
+      <blockquote>"We used a single annotator and stopped the annotation once the class "Different" has been assigned to 20 pairs in a row." (Sec. 3.2)</blockquote>
+      <p>출처: Björn Barz, Joachim Denzler. Do we train on test data? Purging CIFAR of near-duplicates. arXiv:1902.00423v2, 2020. 원문 대조: kds0206/문서/260928_데이터방법_논문원문확인.md</p>
+      <p>판정은 판정자 이름별로 서버의 <code>app/logs/review_dup.jsonl</code> 에 한 줄씩 더해집니다(되돌리기도 줄을 더함). 시험 사진 한 장당 한 쌍만 보여 줍니다(모델은 model_selection 의 하나로 고정, 그래도 여러 줄이면 거리 최소).
+      판정 재료(CSV)가 바뀌면 버전이 바뀌어 진행·연속 수를 새로 셉니다.</p>
+      <h4 id="teamhelp">팀 목록 쌍 (같은 데이터셋 안 — 쌍 출처 «팀 목록»)</h4>
+      <p>팀원(박성문)이 사과 429장 안에서 유사도로 뽑은 후보쌍 154개(목록 3개: 공통 47 · 코사인만 43 · AKAZE만 64)를 같은 방식으로 봅니다.
+      왼쪽 = 팀이 빼자고 한 사진, 오른쪽 = 남기자고 한 사진. 거리 = 1 − 코사인 유사도(embed_cos), 가까운 쌍부터 나옵니다.
+      Barz 는 사람이 사진만 보고 등급을 매기므로, 기본값은 판정 전에 숫자(거리·embed_cos·AKAZE 매칭 수·프레임 차)를 가리고 판정한 뒤 공개합니다.
+      팀원의 기존 판정(예: 예외_유지)은 작게 보입니다. Different 20연속 멈춤은 판정자·과일·목록마다 따로 셉니다.
+      «시험 사진당 한 쌍» 규칙은 시험↔학습(Barz)에만 해당해 여기선 쓰지 않습니다. 판정은 <code>app/logs/review_team.jsonl</code> 에 따로 쌓입니다.</p>
+      <blockquote>"it would be easy to capture the majority of duplicates by simply thresholding the distance between these pairs. However, such an approach would result in a high number of false positives as well. Therefore, we inspect the detected pairs manually, sorted by increasing distance." (Barz &amp; Denzler 2020, Sec. 3.2)</blockquote>
+      <p><b>한계(팀 목록)</b> — Barz 는 시험↔학습 중복과 시험셋 안 중복만 다룹니다. 같은 셋(학습셋) 안 중복 제거의 근거는 DINOv2 부록 A.3·SemDeDup(효율 목적)이고,
+      거기서도 덩어리마다 대표 1장을 남깁니다 — 쌍의 양쪽을 다 빼지 않습니다. 어느 쪽을 남길지는 SemDeDup §6.3: 고르는 방법에 따른 차이가 거의 없습니다.
+      이 화면은 «같은 사진인가» 등급만 모으고, 무엇을 뺄지는 사람(교수님)이 정합니다. 집계는 막대 옆 «집계 CSV».</p>
+      <p><b>한계</b> — 이 툴은 공용 비밀번호라 서버가 판정자가 누구인지 확인할 수 없습니다. 이름만 보고 따로 셉니다(남의 이름을 적으면 막을 수 없음). 자기 이름만 쓰세요.</p>
+    </details>
+  </main>
+  <div id="msg" role="status" aria-live="polite"></div>
+</div>
+<script src="/static/review/review.js"></script>
+<script src="/static/review/dup.js"></script>
+</body>
+</html>

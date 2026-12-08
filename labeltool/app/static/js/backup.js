@@ -9,8 +9,8 @@
 
    지킨 것
      · **새 주소를 만들지 않았다.** 파이썬을 한 줄도 안 고치므로 실서버(5111) 재시작이 필요 없다.
-     · 한 번에 **한 장**만 적어 둔다 — 여러 장을 쌓으면 5MB 자리를 금방 넘겨서, 정작 지금 하는
-       일의 백업이 밀려난다. 다른 사진에서 새로 더러워지면 그 사진 것으로 바뀐다.
+     · (261202 s0-c 로 바뀜) 칸은 **사진마다** 하나다 — 탭이 여럿이어도 서로 지우거나 덮지 않는다.
+       자리가 모자라면 3분 넘게 안 적힌 남의 백업 하나를 비우고 한 번 더 해 본다.
      · 자리가 없으면(큰 사진 · 다른 탭이 이미 채워 둠) **조용히 포기한다.** 백업은 덤이라서,
        «백업을 못 했습니다» 라는 붉은 알림으로 사람 일을 막는 것이 더 나쁘다.
      · 되돌리기는 **되돌릴 수 있게** 얹는다(마스크는 pushUndo · 상자는 bpush) → Ctrl+Z 로 서버
@@ -25,7 +25,7 @@
 (function () {
 const flash = UI.flash;
 
-const KEY = "backup_260921";          // 한 칸만 쓴다(한 장치고 한 장)
+const KEY = "backup_260921";          // 옛 칸 이름이자 새 칸의 앞머리(261202: 칸 = KEY|과일|사진)
 const EVERY = 60000;                  // 1분마다
 const LIMIT = 2000000;                // 글자 수 상한 — 이보다 크면 적지 않는다(localStorage 는 보통 5MB)
 
@@ -67,13 +67,55 @@ function boxSig(arr) {
     + ((b.xyxy || []).map((n) => Math.round(n)).join(","))).join("|");
 }
 
-function read() {
+/* 🔴 261202 s0-c — 칸을 **사진마다** 나눈다(과일+stem).
+   전에는 칸이 KEY 하나뿐이라 ① 사진을 안 연 탭(S.stem=null)의 1분 타이머가 옆 탭의 백업을 지웠고
+   ② 다른 사진을 칠하는 탭이 옆 탭의 백업을 덮어썼다(Z3 교차검토 §1-A · tests/sim/backuptabs_sim.js).
+   이제 각 탭은 **제 사진 칸만** 쓰고 지운다. 옛 칸(KEY)에 남은 백업은 그 사진을 열 때 읽어 준다. */
+function keyOf(f, s) { return KEY + "|" + f + "|" + s; }
+function parse(raw) {
   try {
-    const o = JSON.parse(localStorage.getItem(KEY) || "null");
+    const o = JSON.parse(raw || "null");
     return (o && o.v === 1) ? o : null;
   } catch (e) { return null; }
 }
-function drop() { try { localStorage.removeItem(KEY); } catch (e) {} }
+/* 옛 칸(KEY)의 것이 이 사진 것인가 */
+function legacyIs(f, s) {
+  const o = parse(localStorage.getItem(KEY));
+  return !!o && o.fruit === f && o.stem === s;
+}
+function read(f, s) {
+  f = f === undefined ? S.fruit : f; s = s === undefined ? S.stem : s;
+  if (!s) return null;
+  try {
+    const o = parse(localStorage.getItem(keyOf(f, s)));
+    if (o) return o;
+    return legacyIs(f, s) ? parse(localStorage.getItem(KEY)) : null;   // 옛 칸에 남은 것
+  } catch (e) { return null; }
+}
+function drop(f, s) {
+  f = f === undefined ? S.fruit : f; s = s === undefined ? S.stem : s;
+  if (!s) return;                                  // 사진을 안 연 탭은 아무 칸도 안 지운다
+  try {
+    localStorage.removeItem(keyOf(f, s));
+    if (legacyIs(f, s)) localStorage.removeItem(KEY);   // 옛 칸은 **이 사진 것일 때만** 지운다
+  } catch (e) {}
+}
+/* 자리가 모자랄 때: 이 탭 것이 아닌 백업 중 **가장 오래된 것 하나**를 비운다(3분 넘은 것만 —
+   살아 있는 옆 탭은 1분마다 새로 적으므로 at 가 3분 안이다). 비웠으면 true. */
+function pruneOne(mine) {
+  try {
+    let old = null, oldAt = Date.now() - 180000;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k === mine || !(k === KEY || k.indexOf(KEY + "|") === 0)) continue;
+      const o = parse(localStorage.getItem(k));
+      const at = o && +o.at || 0;
+      if (at < oldAt) { oldAt = at; old = k; }
+    }
+    if (old) { localStorage.removeItem(old); return true; }
+  } catch (e) {}
+  return false;
+}
 
 /* ─────────── 1분마다: 저장 안 한 것이 있으면 적고, 없으면 지운다 ─────────── */
 function snap() {
@@ -88,12 +130,20 @@ function snap() {
 
 /* 돌려주는 값 = 적은 글자 수(못 적었으면 0). 시험이 1분을 기다리지 않게 UI.backupNow 로 내놓는다. */
 function backupNow() {
+  if (!S.stem) return 0;                           // 261202 s0-c: 사진을 안 연 탭 — 아무 칸도 건드리지 않는다
   const o = snap();
-  if (!o) { drop(); return 0; }                    // 저장할 것이 없다 = 지난 백업도 쓸모가 없다
+  if (!o) { drop(); return 0; }                    // 저장할 것이 없다 = **이 사진의** 지난 백업도 쓸모가 없다
   let s;
   try { s = JSON.stringify(o); } catch (e) { return 0; }
   if (s.length > LIMIT) { drop(); return 0; }      // 너무 크다 — 조용히 포기한다
-  try { localStorage.setItem(KEY, s); } catch (e) { drop(); return 0; }   // 자리가 없다 — 조용히 포기
+  const k = keyOf(o.fruit, o.stem);
+  try { localStorage.setItem(k, s); }
+  catch (e) {                                      // 자리가 없다 — 오래된 남의 백업 하나를 비우고 한 번만 더
+    let done = false;
+    if (pruneOne(k)) { try { localStorage.setItem(k, s); done = true; } catch (e2) {} }
+    if (!done) { drop(); return 0; }               // 그래도 없다 — 조용히 포기
+  }
+  if (legacyIs(o.fruit, o.stem)) { try { localStorage.removeItem(KEY); } catch (e) {} }   // 옛 칸의 내 것은 새 칸으로 옮겨졌다
   return s.length;
 }
 

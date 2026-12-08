@@ -126,9 +126,21 @@ function api(url, opt) {
                              + " 잠시 뒤 다시 눌러 주세요(한 일은 그대로 남아 있습니다)." };
   });
 }
-const post = (url, body) => api(url, {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
-});
+/* 🔴 261202 s0-a — 같은 사진을 두 사람이 고칠 때 «나중 사람이 말없이 덮어쓰기» 막기.
+   그림을 쓰는 저장 주소에는 사진을 열 때 받은 버전(S.item.edit_ver)을 `base_ver` 로 같이 보낸다.
+   그 사이 남이 저장했으면 서버가 409 «다른 사람이 먼저 저장했습니다. 새로 불러온 뒤 다시 하세요» 로
+   막고(부르는 쪽은 이미 `flash(errMsg(j…), true)` 로 그 말을 붉게 띄운다), 성공하면 새 버전을 돌려주므로
+   그것으로 바꿔 둔다(마스크 저장 뒤 이어서 번호를 저장해도 내 저장에 내가 막히지 않게).
+   버전을 모르면(옛 서버 · 사진 안 엶) 아무것도 안 붙인다 = 예전과 똑같다. */
+const VER_URLS = ["/api/save", "/api/save_instances", "/api/boxes", "/api/revert", "/api/revert_instances"];
+const post = (url, body) => {
+  const mine = body && S.item && body.stem === S.stem && body.fruit === S.fruit && VER_URLS.indexOf(url) >= 0;
+  if (mine && S.item.edit_ver && body.base_ver === undefined) body = Object.assign({}, body, { base_ver: S.item.edit_ver });
+  const it = mine ? S.item : null;
+  return api(url, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  }).then((j) => { if (it && j && j.ok && j.edit_ver) it.edit_ver = j.edit_ver; return j; });
+};
 
 /* ══════════════════ 🔴 2026-09-21 편의·안정성 S3 — 서버 연결 감시 ══════════════════
    S1·S2 로 «누른 것이 조용히 씹히는 것»·«실패를 못 보고 넘어가는 것» 은 막았다. 그래도 구멍이
@@ -187,26 +199,27 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-/* ══════════════════════════ ⑦ «내 이름» 을 첫 판정 때 한 번만 묻기 ══════════════════════════
+/* ══════════════════════════ ⑦ «내 이름» 이 없으면 판정·저장을 멈추기 ══════════════════════════
    이름을 안 적어도 아무도 막지 않아 검수 기록이 전부 by:"익명" 으로 쌓였다(2차 검수 §4-8).
-   판정·저장을 처음 할 때 딱 한 번 물어보고, 답을 안 해도 그대로 진행한다(일을 막지 않는다). */
-let askedWho = false;
+   260929 Codex 지적1: 서버도 이름 없는 저장을 400 으로 막는다. 이름 칸이 비었으면 물어보고,
+   취소·빈칸·«익명» 이면 false 를 돌려 부른 쪽이 저장·판정을 멈춘다. */
 function ensureWho() {
-  if (askedWho) return;
-  askedWho = true;
-  if (($("#who").value || "").trim()) return;
-  const n = prompt("검수 기록에 남길 «내 이름» 을 적어 주세요.\n(비워 두면 «익명» 으로 남습니다. 이 물음은 한 번뿐입니다.)", "");
-  if (n && n.trim()) {
-    $("#who").value = n.trim();
-    try { localStorage.setItem("who", n.trim()); } catch (e) {}
-  }
+  const cur = ($("#who").value || "").trim();
+  if (cur && cur !== "익명") return true;
+  const n = (prompt("검수 기록에 남길 «내 이름» 을 적어 주세요.\n이름을 적어야 저장됩니다.", "") || "").trim();
+  if (!n || n === "익명") { flash("이름을 적어야 저장됩니다.", true); return false; }
+  $("#who").value = n;
+  try { localStorage.setItem("who", n); } catch (e) {}
+  return true;
 }
 
 function onWhoKey(e) {                      // 등록은 keys.js (가로채기 단계)
   if ($("#view-edit").classList.contains("hidden")) return;
   const t = e.target.tagName;
   if (t === "INPUT" || t === "SELECT" || t === "TEXTAREA") return;
-  if ("1234".indexOf(e.key) >= 0 || ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S"))) ensureWho();
+  if ("1234".indexOf(e.key) >= 0 || ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S"))) {
+    if (!ensureWho()) { e.preventDefault(); e.stopImmediatePropagation(); }   // 이름이 없으면 뒤의 단축키(판정·저장)를 멈춘다
+  }
 }
 
 

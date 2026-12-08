@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- 라벨 의심 화면 — 라벨 품질 점수 낮은 사진부터 사람이 «라벨 틀림/맞음/모르겠음» 판정, Northcutt 2021 규칙 집계 (2026-09-28) -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>라벨 의심</title>
+<link rel="stylesheet" href="/static/review/review.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<div id="win">
+  <div id="title">라벨 의심 — 점수 낮은 사진부터</div>
+  <div id="bar">
+    <label>판정자 <input id="who" size="10" placeholder="이름" aria-label="판정자 이름"></label>
+    <label>과일 <select id="fruit" aria-label="과일"></select></label>
+    <span id="prog"></span>
+    <span id="ver" title="판정 재료 CSV 의 sha1 앞 12자 — 재료가 바뀌면 판정도 새로 셉니다"></span>
+    <label><input type="checkbox" id="show-label" checked> 라벨(빨강)</label>
+    <label><input type="checkbox" id="show-pred" checked> 예측(파랑)</label>
+    <button id="undo" title="내 마지막 판정 되돌리기 (Ctrl+Z · Backspace)">↶ 되돌리기</button>
+    <a href="/" target="_blank">그림판</a> · <a href="/review/dup">중복 판정</a>
+  </div>
+  <main>
+    <div id="notready" class="note" hidden></div>
+    <div id="done" class="note" hidden></div>
+    <div id="card" hidden>
+      <div class="info" id="pinfo"></div>
+      <div class="info" id="ptally"></div>
+      <div id="loadfail" class="alert" role="alert" hidden></div>
+      <div class="grades">
+        <button data-verdict="wrong" title="1">1 · 라벨 틀림</button>
+        <button data-verdict="right" title="2">2 · 라벨 맞음</button>
+        <button data-verdict="unsure" title="3">3 · 모르겠음</button>
+        <a id="open-paint" target="_blank">그림판에서 이 사진 열기 ↗</a>
+      </div>
+      <div class="one"><figure><canvas id="cv"></canvas><figcaption id="cap"></figcaption></figure></div>
+    </div>
+    <h3>판정한 사진 (점수 낮은 순)</h3>
+    <div class="tablewrap"><table id="tally"><thead><tr><th>순위</th><th>사진</th><th>점수</th><th>판정자</th><th>맞음</th><th>틀림</th><th>모르겠음</th><th>결과(Northcutt)</th><th>그림판</th></tr></thead><tbody></tbody></table></div>
+    <details id="fixbox">
+      <summary>내 판정 고치기 (<span id="fixn">0</span>)</summary>
+      <p>이미 판정한 사진의 내 판정을 바꿉니다.</p>
+      <table id="fix"><thead><tr><th>순위</th><th>사진</th><th>내 판정</th></tr></thead><tbody></tbody></table>
+    </details>
+    <details id="help">
+      <summary>도움말 · 근거 논문 (Lad &amp; Mueller 2023 · Northcutt 외 2021)</summary>
+      <p><b>순서</b> — Lad &amp; Mueller 2023(arXiv:2307.05080)의 라벨 품질 점수가 낮은 사진부터 나옵니다.
+      픽셀 점수 = 그 사진을 학습에 쓰지 않은 모델이 «라벨에 적힌 클래스» 에 준 확률, 사진 점수 = 그 픽셀 점수들의 softmin(τ=0.1).
+      낮을수록 모델이 라벨과 크게 어긋난다고 본 사진입니다. 점수는 순서만 정할 뿐, 틀렸는지는 사람이 정합니다.</p>
+      <p><b>그림</b> — 빨강 = 지금 라벨, 파랑 = 모델 예측, 겹친 곳은 보라. 위 칸으로 하나씩 끌 수 있습니다.</p>
+      <p><b>단추</b> — <kbd>1</kbd> 라벨 틀림 · <kbd>2</kbd> 라벨 맞음 · <kbd>3</kbd> 모르겠음 · <kbd>Ctrl+Z</kbd>/<kbd>Backspace</kbd> 내 마지막 판정 되돌리기.</p>
+      <p><b>오류 규칙 (Northcutt, Athalye &amp; Mueller 2021, arXiv:2103.14749 Sec. 4)</b> — 논문은 후보 하나를 서로 다른 <b>5명</b>에게 따로 보여 주고,
+      «주어진 라벨이 맞다» 고 한 사람이 <b>3명 미만</b>이면 그 예시를 «라벨 오류» 로 확정했습니다.</p>
+      <blockquote>"Each CL-flagged label error was independently presented to five workers."</blockquote>
+      <blockquote>"We consider the example validated (an "error") if fewer than three of the workers agree that the data point has the given label (agreement threshold = 3 of 5), otherwise we consider it to be a "non-error"."</blockquote>
+      <p>여기서도 같은 규칙으로 셉니다 — <b>«라벨 맞음» 표가 판정자 과반에 못 미치면 «오류»</b>(맞음 × 2 ≤ 판정자 수, 5명이면 맞음 3명 미만).
+      «모르겠음» 은 «맞음» 이 아니므로 오류 쪽으로 셉니다(논문도 «맞다고 동의» 한 사람만 셈).
+      판정자가 5명보다 적으면 «판정 부족(n/5)» 을 함께 표시합니다 — 그때는 한두 사람 의견이 그대로 결과가 되니 5명이 채워질 때까지 확정으로 보지 마세요.
+      이 표시는 후보일 뿐이고, 실제로 뺄지는 교수님이 정합니다.</p>
+      <p><b>한계</b> — 이 툴은 공용 비밀번호라 서버가 판정자가 누구인지 확인할 수 없습니다. 이름만 보고 따로 셉니다(한 사람이 여러 이름으로 표를 넣거나 남의 이름을 적으면 막을 수 없음). 자기 이름만 쓰세요.</p>
+      <p>판정은 판정자 이름별로 서버의 <code>app/logs/review_label.jsonl</code> 에 한 줄씩 더해집니다(되돌리기도 줄을 더함).</p>
+    </details>
+  </main>
+  <div id="msg" role="status" aria-live="polite"></div>
+</div>
+<script src="/static/review/review.js"></script>
+<script src="/static/review/label.js"></script>
+</body>
+</html>

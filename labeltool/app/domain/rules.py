@@ -166,6 +166,18 @@ def ai_name_rejected(by: Any) -> bool:
     return str(by or "").startswith("AI")
 
 
+NAME_REQUIRED_MSG = "이름을 적어야 저장됩니다."
+
+
+def name_missing(by: Any) -> bool:
+    """사람 이름이 없으면 참 — 260929 Codex 지적1. 문자열이 아니거나, 앞뒤 빈칸을 뺀 뒤 비었거나, «익명».
+
+    그림판은 이름 창(needWho)으로 막지만 서버가 `by or "익명"` 으로 받아 주면 옛 툴·직접 POST 로
+    이름 없는 판정이 쌓인다. 모든 변경 API 가 파일·상태를 쓰기 **전에** 이것으로 400 을 준다.
+    """
+    return not isinstance(by, str) or by.strip() in ("", "익명")
+
+
 def mask_save_keeps_exclude(status: Any) -> bool:
     """마스크를 저장해도 «제외(exclude)» 판정은 **뒤집지 않는다** — 0918 UI사이클5 N-C.
 

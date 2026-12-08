@@ -17,6 +17,7 @@ from PIL import Image
 import numpy as np
 
 from api import instances as _instances
+from api import usercopy as _usercopy
 from core.paths import (FRUITS, check, fixed_path, gt_path, img_path, proposal_path,
                         stem_set)
 from core.status_store import (clear_confirm, confirm_status, read_status, update_status,
@@ -166,7 +167,9 @@ def register(app: Any, ctx: Any) -> None:
         stem = d.get("stem", "")
         check(fruit, stem)
         action = d.get("action", "")
-        by = (d.get("by") or "익명").strip()[:rules.NAME_MAX]
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
+        by = d["by"].strip()[:rules.NAME_MAX]
         note = (d.get("note") or "").strip()[:rules.NOTE_MAX]
 
         gtp = gt_path(fruit, stem)
@@ -201,6 +204,7 @@ def register(app: Any, ctx: Any) -> None:
                 if arr.shape != expect:
                     return err_json("AI 제안 마스크의 크기가 원본과 다릅니다. 담당자에게 알려 주세요.", 400)
                 save_mask_atomic(fixed_path(fruit, stem), arr)
+                _usercopy.keep(by, fruit, stem, ("masks_fixed",))      # 261128: 잠금 안에서 이름별 사본
                 st, kept = _save_verdict(fruit, stem, by, note or "AI 제안으로 교체")
                 return jsonify({"ok": True, "status": st, "wrote_mask": True,
                                 "kept_exclude": kept, "fg_pixels": int(arr.sum())})
@@ -213,6 +217,7 @@ def register(app: Any, ctx: Any) -> None:
                 except Exception:
                     return err_json("수정본을 저장하지 못했습니다. 새로고침한 뒤 다시 시도해 주세요.", 400)
                 save_mask_atomic(fixed_path(fruit, stem), arr)
+                _usercopy.keep(by, fruit, stem, ("masks_fixed",))      # 261128: 잠금 안에서 이름별 사본
                 st, kept = _save_verdict(fruit, stem, by, note)
                 return jsonify({"ok": True, "status": st, "wrote_mask": True,
                                 "kept_exclude": kept, "fg_pixels": int(arr.sum())})
@@ -232,7 +237,9 @@ def register(app: Any, ctx: Any) -> None:
         fruit = d.get("fruit", "")
         stem = d.get("stem", "")
         check(fruit, stem)
-        by = (d.get("by") or "익명").strip()[:rules.NAME_MAX]
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
+        by = d["by"].strip()[:rules.NAME_MAX]
         if os.path.exists(_instances.inst_fixed_path(fruit, stem)):
             return err_json("이 사진은 열매 번호를 고친 사진입니다. 번호 패널의 «번호 되돌리기» 를 쓰세요.", 400)
         p = fixed_path(fruit, stem)
@@ -248,6 +255,7 @@ def register(app: Any, ctx: Any) -> None:
             if os.path.exists(p):
                 os.remove(p)
                 removed = True
+            _usercopy.mark_reverted(by, fruit, stem, ("masks_fixed",))   # 261129 E12: 내 이름별 사본에 «되돌림» 표시
             st = update_status(fruit, stem,
                                (prev or {}).get("status") or "unreviewed",
                                (prev.get("by") if prev else None) or by,
@@ -270,7 +278,9 @@ def register(app: Any, ctx: Any) -> None:
         s = d.get("status", "")
         if s not in STATUSES:
             return err_json("알 수 없는 상태입니다(unreviewed·ok·fixed·flag·exclude 만 됩니다).", 400)
-        by = (d.get("by") or "익명")[:rules.NAME_MAX]
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
+        by = d["by"].strip()[:rules.NAME_MAX]
         note = (d.get("note") or "")[:rules.NOTE_MAX]
         # 0918 사이클4 N8: 사람 이름이 «AI» 로 시작하면 `src_of()` 가 그 판정을 **AI 제안**으로 읽는다
         # (server.py src_of — `by` 가 "AI" 로 시작하면 ai). 그러면 큐·내보내기·화면이 사람이 누른 것을

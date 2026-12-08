@@ -18,7 +18,7 @@
 | `sim/boxsim.js` | `cycles/260917_신기능/cycle_2/stage1_client/boxsim.js` | `app.js` 경로 1줄 → `require("../lib/paths.js").APP_JS` |
 | `sim/modesim.js` | `cycles/260917_신기능/cycle_2/stage2/modesim.js` | 위와 같은 1줄 |
 | `sim/*.json` | 같은 `stage1_client/` 의 녹취 응답 5개 | 없음 |
-보안 관련 값·설정 세부는 공개본에서 생략했습니다.
+| `lib/sandbox.py` | `cycles/260918_paint/cycle_4/stage1/lib_c4.py` + `cycles/260919_count/cycle_4/stage{1,2}/lib_cnt4.py`·`lib_cnt4b.py` 를 **하나로 합친 것** | 경로·포트·비밀번호를 `tests/` 기준으로. 빈 포트 찾기(`free_port`)·표본 데이터셋(`sample_dataset`)·아카이브에서 백업 찾기(`backup_src`) 를 새로 넣음 |
 | `merged/run_merged.sh` | 새로 쓴 것(호출만) | 원본 시험은 `semantic-segmentation/tools/tests_merged_260918/` 에 **그대로** |
 | `unit/u1~u3` | 새로 쓴 것. `u1` 은 `app/boxes.py` 의 `demo()` 를 부르는 것뿐(예전 `runall.sh` 의 `$PY app/boxes.py` 와 같은 일) | – |
 | `baseline/snapshot.py` | 새로 쓴 것 | – |

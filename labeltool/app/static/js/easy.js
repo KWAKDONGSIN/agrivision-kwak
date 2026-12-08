@@ -126,7 +126,8 @@ $("#btn-confirm").onclick = () => {
   if ((S.numMode && UI.hasPendingRegion()) || (S.poly || []).length || S.drag) {
     UI.flash("그리는 중입니다. 먼저 그리기를 마치고 저장하세요.", true); return;
   }
-  UI.ensureWho(); UI.enterConfirm();
+  if (!UI.ensureWho()) return;
+  UI.enterConfirm();
 };
 $("#team-suspect").onchange = () => { S.dirty = true; };
 Object.assign(UI, { renderEasyProgress, loadTeamGrape, loadTeamSuspects });

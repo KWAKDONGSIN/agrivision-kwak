@@ -63,7 +63,9 @@ def register(app: Any, ctx: Any) -> None:
         fruit = d.get("fruit", "")
         if fruit not in FRUITS:
             abort(404)
-        by = (d.get("by") or "익명").strip()[:rules.NAME_MAX]
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
+        by = d["by"].strip()[:rules.NAME_MAX]
         pairs = DUP.duplicate_exclusions(fruit)
         if not pairs:
             return err_json("중복 목록(duplicates.json)이 없거나 중복 그룹이 없습니다.", 200)
@@ -162,12 +164,14 @@ def register(app: Any, ctx: Any) -> None:
         fruit = d.get("fruit", "")
         stem = d.get("stem", "")
         check(fruit, stem)
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
         dup = load_duplicates(fruit)
         gi = dup["of_stem"].get(stem)
         if gi is None:
             return err_json("이 사진은 «거의 같은 사진» 묶음에 들어 있지 않습니다.", 400)
         group = dup["groups"][gi]
-        by = (d.get("by") or "익명").strip()[:rules.NAME_MAX]
+        by = d["by"].strip()[:rules.NAME_MAX]
         here = stem_set(fruit)
         changed, skipped = [], []
         with lock_for("status:" + fruit):
@@ -210,7 +214,9 @@ def register(app: Any, ctx: Any) -> None:
         fruit = d.get("fruit", "")
         if fruit not in FRUITS:
             abort(404)
-        by = (d.get("by") or "익명").strip()[:rules.NAME_MAX]
+        if rules.name_missing(d.get("by")):
+            return err_json(rules.NAME_REQUIRED_MSG, 400)
+        by = d["by"].strip()[:rules.NAME_MAX]
         stems = [s for s in (d.get("stems") or []) if isinstance(s, str)][:rules.UNDO_STEMS_MAX]
         changed, kept = [], []
         with lock_for("status:" + fruit):

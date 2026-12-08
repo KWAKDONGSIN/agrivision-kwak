@@ -62,13 +62,14 @@ const win = { addEventListener: (ev, f) => { H[ev] = f; } };
 new Function("window", "$", "$$", "S", "flash", "log", "setNTool", "doErase", "doMerge", "doSplit", "doAdd",
   "hasPendingRegion", "clearPending", "numInfo", "prevItem", "nextItem", "paintGtLayer", "setBTool",
   "delSelBox", "fitView", "doAction", "applyPolygon", "numUndo", "numRedo", "boxUndo", "boxRedo", "saveInstances", "saveBoxes",
-  "saveBrush", "loadBrush",
+  "saveBrush", "loadBrush", "ensureWho",
   CODE + "\n;global.__X = { setNumMode, setTool, numKey };")(
   win, $, $$, S, flash, log, stub("setNTool"), stub("doErase"), stub("doMerge"), stub("doSplit"), stub("doAdd"),
   () => false, stub("clearPending"), () => {}, stub("prevItem"), stub("nextItem"), stub("paintGtLayer"), stub("setBTool"),
   stub("delSelBox"), stub("fitView"), stub("doAction"), stub("applyPolygon"), stub("numUndo"), stub("numRedo"),
   stub("boxUndo"), stub("boxRedo"), stub("saveInstances"), stub("saveBoxes"),
-  () => {}, () => {});                             // 0921 U8: 굵기 적기·읽기는 brushsim 이 본다
+  () => {}, () => {},                              // 0921 U8: 굵기 적기·읽기는 brushsim 이 본다
+  () => global.__who !== false);                   // 260929 C01: 이름 창 — global.__who=false 면 «취소»
 const X = global.__X;
 
 let fails = 0, tests = 0;
@@ -147,6 +148,8 @@ console.log("\nC. Ctrl+S · Ctrl+Z · Ctrl+Y 가 모드마다 제 갈래로 간�
 X.setNumMode(false, true); S.boxMode = false;
 L = key("s", { ctrlKey: true });
 ok(L.some((l) => /doAction\(fixed\)/.test(l)), "둘 다 꺼짐: Ctrl+S = 수정본 저장", L.join(" | "));
+global.__who = false; L = key("s", { ctrlKey: true }); global.__who = true;
+ok(!L.some((l) => /doAction|saveBoxes|saveInstances/.test(l)), "이름 창 취소: Ctrl+S 는 아무것도 저장하지 않는다(260929 C01)", L.join(" | "));
 L = key("z", { ctrlKey: true });
 ok(L.some((l) => /click:undo/.test(l)), "둘 다 꺼짐: Ctrl+Z = 마스크 되돌리기", L.join(" | "));
 $("#box-mode").checked = true; $("#box-mode").onchange();

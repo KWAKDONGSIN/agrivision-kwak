@@ -110,7 +110,7 @@ def read_u16(path: Any) -> Any:
 
 def png_u16_bytes(arr: Any) -> bytes:
     """정수 라벨 배열을 16비트 PNG 바이트로 인코딩한다."""
-    im = Image.fromarray(arr.astype("<u2"), mode="I;16")
+    im = Image.fromarray(arr.astype("<u2"))  # uint16 → 모드 I;16 자동(Pillow 13 에서 mode 인자 제거)
     buf = io.BytesIO()
     im.save(buf, format="PNG")
     return buf.getvalue()

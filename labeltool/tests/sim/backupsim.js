@@ -51,7 +51,7 @@ const UI = {
 };
 const timers = [];
 new Function("S", "UI", "flash", "localStorage", "confirm", "setInterval",
-  CODE + "\n;global.__X = { backupNow, backupOffer, packRuns, unpackRuns, boxSig, KEY, LIMIT, EVERY };")(
+  CODE + "\n;global.__X = { backupNow, backupOffer, packRuns, unpackRuns, boxSig, LIMIT, EVERY, KEY: (typeof keyOf === \"function\" ? keyOf(\"peach\", \"210629-t1-01\") : KEY) };")(  // 261202 s0-c: 칸이 사진마다 → 이 시험 사진의 칸
   S, UI, UI.flash, LS, (m) => { asked.push(m); return answer; },
   (f, ms) => { timers.push([f, ms]); return timers.length; });
 const X = global.__X;

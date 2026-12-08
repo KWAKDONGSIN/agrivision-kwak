@@ -149,6 +149,7 @@ async function doAction(action) {
     return;
   }
   const body = { fruit: S.fruit, stem: S.stem, action, by: who(), note: $("#note").value };
+  const gen0 = S.edGen;                  // 261202 s0-b: 보내는 순간의 붓질 세대(state.js)
   if (action === "fixed") {
     flash("저장 중…");
     body.png = edToPngDataUrl();
@@ -157,7 +158,8 @@ async function doAction(action) {
   if (!j || !j.ok) return flash(errMsg(j, "저장 실패"), true);
   // 마스크를 실제로 저장한 것은 «수정본 저장»(fixed) 과 «AI 제안으로 교체»(ai) 뿐이다.
   // 그 두 가지가 성공했을 때만 «저장 안 한 수정» 표시를 지운다.
-  if (action === "fixed" || action === "ai") S.edDirty = false;
+  // 261202 s0-b: 단, 저장이 도는 사이 새 붓질이 있었으면(세대가 바뀜) 깃발을 **남긴다** — 그 붓질은 아직 저장 전이다.
+  if ((action === "fixed" || action === "ai") && S.edGen === gen0) S.edDirty = false;  // («*» 표시가 남아 있으므로 사람은 한 번 더 Ctrl+S 하면 된다)
   // 0922: 일반 모드 지우개가 열매 번호도 지웠으면(S.numDirty) 마스크 저장 뒤 번호도 이어서 저장한다.
   if (action === "fixed" && S.numDirty && S.inst && UI.saveInstances) { await UI.saveInstances(); }
   flash({ ok: "원본 그대로 OK 로 저장", ai: "AI 제안으로 교체 저장", fixed: "수정본 저장 완료",

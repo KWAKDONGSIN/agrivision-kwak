@@ -23,7 +23,7 @@
   `tests/run_all.sh` 의 묶음은 `unit/u*.py`·`sim/*.js`·`api/` 이름표·`browser/b*.py` 다.
   이 파일은 `tests/live/` 에 혼자 있으므로 어느 글롭에도 안 걸린다 — **실서버가 떠 있을 때만**
   뜻이 있는 시험이라 회귀에 섞이면 안 된다. 돌리는 법:
-      /home/kds0206/.conda/envs/kwak/bin/python -u tests/live/z4_live_smoke.py
+      /home/kds0206/miniconda3/envs/kwak/bin/python -u tests/live/z4_live_smoke.py
 """
 import hashlib
 import hmac

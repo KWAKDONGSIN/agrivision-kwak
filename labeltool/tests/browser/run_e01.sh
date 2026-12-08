@@ -8,7 +8,7 @@ case $PORT in 5100|5101|5102|5104|5105|5111|5112) echo "남의 포트"; exit 2;;
 if ss -ltn | grep -q ":$PORT "; then echo "포트 $PORT 사용 중 — 멈춤"; exit 2; fi
 SB=$T/tests/_sandbox/e01; OUT=$T/tests/_out/e01
 NODE=/home/kds0206/.local/share/jev-runtime/node_modules/node/bin/node
-PY=/home/kds0206/.conda/envs/kwak/bin/python
+PY=/home/kds0206/miniconda3/envs/kwak/bin/python
 mkdir -p "$OUT"; RC=0
 for BR in firefox chromium; do
   rm -rf "$SB"; mkdir -p "$SB/app/logs"

@@ -179,7 +179,7 @@ function expErrMsg(j) {
 
 async function expGo() {
   if (!EXP.ready) return;
-  ensureWho();                                        // 이름 칸이 비었으면 이름부터 묻는다(기존 장치)
+  if (!ensureWho()) return;                           // 이름 칸이 비었으면 이름부터 묻고, 취소하면 멈춘다
   const ks = expKinds();
   if (!ks.length) { $("#exp-msg").textContent = "무엇을 내보낼지 하나 이상 고르세요."; return; }
   const onlyBox = ks.length === 1 && ks[0] === "boxes";

@@ -37,7 +37,7 @@ import sandbox as L                                      # noqa: E402
 SB = os.path.join(L.SB_ROOT, "sb_backup")
 FRUIT = "peach"
 STEM = "210629-t1-01"
-KEY = "backup_260921"
+KEY = "backup_260921|" + FRUIT + "|" + STEM   # 261202 s0-c: 칸이 사진마다(과일+stem)
 
 HOOK = ("window.__errs = window.__errs || [];"
         "if (!window.__hooked) { window.__hooked = 1;"

@@ -4,10 +4,12 @@ import csv
 import re
 from flask import jsonify, request, send_file, abort
 from core.paths import DEFAULT_DATASET
-from api.instances import PARK
+from api.instances import PARK, park_pick
 
 CHOI = Path(PARK).parent / "choi_inhun/260920_grape_삭제대상.md"
-APPLE = Path(PARK) / "apple_check"
+# 2026-09-29: 박성문이 09-28 에 `apple_check/` 를 `사과 bbox전 instance 라벨 점검/` 으로 이름을 바꿈.
+# C03: 폴더가 아니라 review_list.csv 가 있는 쪽을 요청마다 고르고, 나머지 csv 도 그 폴더에서 읽는다.
+APPLE = Path(PARK) / "사과 bbox전 instance 라벨 점검"
 
 
 def register(app, ctx):
@@ -43,11 +45,13 @@ def register(app, ctx):
                            n=sum(len(g["stems"]) for g in groups))
         if fruit != "apple":
             return ctx["err_json"]("사과 또는 포도를 고르세요.", 400)
-        if not (APPLE / "review_list.csv").is_file():
+        lst = Path(park_pick(str(APPLE / "review_list.csv")))
+        if not lst.is_file():
             return ctx["err_json"]("박성문 사과 검수 자료가 없습니다.", 404)
+        base = lst.parent
         stem = request.args.get("stem")
         rows, queue, seen = [], [], set()
-        files = [APPLE / "review_list.csv", APPLE / "review_extra.csv"] + sorted(APPLE.glob("suspects_*.csv"))
+        files = [lst, base / "review_extra.csv"] + sorted(base.glob("suspects_*.csv"))
         for path in files:
             if not path.is_file():
                 continue

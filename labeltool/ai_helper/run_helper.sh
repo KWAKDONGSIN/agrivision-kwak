@@ -3,7 +3,7 @@
 # 사용: bash run_helper.sh [start|stop|restart|check]
 cd "$(dirname "$0")"
 PORT=${SAM_PORT:-5112}
-PY=/home/kds0206/venvs/labelai/bin/python
+PY=/data/project/2026summer/kds0206/envs/labelai/bin/python   # 261129: 학습 환경은 /data 에 있다
 PIDF=logs/sam.pid
 alive() { curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; }
 start() {
@@ -11,7 +11,7 @@ start() {
   rm -f logs/stop.flag
   alive && { echo "이미 켜져 있음"; return; }
   # 메모리를 제일 적게 쓰는 GPU 하나(남의 프로세스는 건드리지 않는다)
-  GPU=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | sort -t, -k2,2n -k1,1nr | awk -F, 'NR==1{print $1}')
+  GPU=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F, '$1<=3' | sort -t, -k2,2n -k1,1nr | awk -F, 'NR==1{print $1}')   # 261129: 0~3 번 안에서만(4~7 은 팀 몫)
   echo "$(date '+%F %T') 시작 GPU=$GPU" >> logs/helper.log
   CUDA_VISIBLE_DEVICES=$GPU SAM_PORT=$PORT nohup $PY -u sam_server.py >> logs/helper.log 2>&1 &
   echo $! > $PIDF

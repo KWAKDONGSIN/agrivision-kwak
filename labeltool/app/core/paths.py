@@ -24,6 +24,13 @@ FRUITS = ["peach", "grape", "apple", "blueberry"]    # 검수 우선순위 순�
 #   <root>/<fruit>/images/<stem>.png , <root>/<fruit>/masks/<stem>.png
 DEFAULT_DATASET = "/data/project/2026summer/kds0206/datasets_resized_2mp"
 DATASET = os.environ.get("LABELTOOL_DATA_ROOT", "").strip() or DEFAULT_DATASET
+# 0929 U03: 정본(통합 데이터셋) manifest — 과일별로 «정본에서 빠진 사진»(action 이 excluded_*)을 목록에 표시한다.
+# 읽기만 한다. 환경변수 LABELTOOL_CANON_MANIFEST 로 바꿀 수 있고, 파일이 없으면 표시 없이 예전처럼 동작한다.
+DEFAULT_CANON_MANIFEST = "/data/project/2026summer/kds0206/datasets_merged_260924/manifest.csv"
+CANON_MANIFEST = os.environ.get("LABELTOOL_CANON_MANIFEST", "").strip() or DEFAULT_CANON_MANIFEST
+# 261129 E11: 라벨링 비용 실험의 «사진 묶음 → 조건» 표(scripts/assign_conditions.py 가 만든다).
+# 파일이 없으면 조건은 모두 "unassigned" 이고 화면 동작은 예전과 같다. 환경변수 LABELTOOL_CONDITIONS 로 바꿀 수 있다.
+CONDITIONS_FILE = os.environ.get("LABELTOOL_CONDITIONS", "").strip() or os.path.join(APP_DIR, "config", "conditions.json")
 
 
 def dataset_for(fruit: str) -> str:

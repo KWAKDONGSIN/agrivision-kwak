@@ -58,5 +58,12 @@ rows = [json.loads(x) for x in open(wl, encoding="utf-8")] if os.path.exists(wl)
 sv = [r for r in rows if r["stem"] == stem and r["action"] == "save"]
 chk("C18 작업 기록 저장 줄", bool(sv) and sv[0]["edits"] >= 1 and sv[0]["active_s"] > 0 and sv[0]["n_save"] >= 1, sv[:1])
 chk("C18 작업 기록 빼기 줄", any(r["action"] == "exclude" for r in rows), len(rows))
+# U02 저장 줄마다 kind — 고친 것 0번이면 confirm_only, 아니면 edit (빼기 줄에는 없다). C04: changed 가 있으면 그것(마지막 저장 칠과 다른가)으로
+chk("U02 저장 줄 kind = changed(없으면 edits) 로 나눔", all(r.get("kind") == ("edit" if (r["changed"] if "changed" in r else r["edits"]) else "confirm_only") for r in rows if r["action"] == "save")
+    and any(r.get("kind") == "confirm_only" for r in rows) and not any("kind" in r for r in rows if r["action"] != "save"),
+    [(r["stem"], r["edits"], r.get("kind")) for r in rows][:8])
+# C05 못 보낸 기록을 다시 보내도 id 마다 한 줄 — 시험이 같은 id 를 두 번(재전송·일부러) 보냈다
+ids = [r["id"] for r in rows if r.get("id")]
+chk("C05 작업 기록 id 겹침 없음", bool(ids) and len(ids) == len(set(ids)), len(ids))
 print("%s 디스크 대조: %s" % (br, "통과" if not fails else "실패 %d" % fails))
 sys.exit(1 if fails else 0)

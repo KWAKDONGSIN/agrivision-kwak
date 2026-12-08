@@ -25,7 +25,9 @@ const dialogs = [];                      // 다음 확인창에 줄 답(true=확
 page.on("dialog", async (d) => {
   const ans = dialogs.length ? dialogs.shift() : true;
   res.checks.push({ name: "dialog: " + d.message().slice(0, 60), ok: true, detail: ans ? "확인" : "취소" });
-  if (d.type() === "prompt") await d.accept("시험봇"); else if (ans) await d.accept(); else await d.dismiss();
+  // 이름 창: 글자(string)를 주면 그 글자, false 면 취소, 그 밖엔 «시험봇»(U01)
+  if (d.type() === "prompt") { if (ans === false) await d.dismiss(); else await d.accept(typeof ans === "string" ? ans : "시험봇"); }
+  else if (ans) await d.accept(); else await d.dismiss();
 });
 const ev = (expr) => page.evaluate((e) => window.eval(e), expr);
 const idle = async (ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev("!S.busy && !S.samBusy && document.querySelector('#loading').style.display!=='block'")) return; await sleep(100); } };
@@ -61,6 +63,46 @@ try {
   ok("열림: 사진·라벨", await ev("S.W>0 && S.L.length===S.W*S.H"), stem0);
   ok("진행 표시", /진행 \d+\/\d+/.test(await ev("document.querySelector('#prog').textContent")));
   await shot("01_open");
+
+  // ── T04 같은 사진 동시 편집 알림: 다른 사람(다른 브라우저 창·이름 시험봇2)이 같은 사진을 열면 나중 사람에게만 주황 띠
+  { const ctx2 = await b.newContext({ viewport: { width: 1366, height: 768 } });
+    const pB = await ctx2.newPage();
+    pB.on("pageerror", (e) => res.errors.push("B pageerror: " + e.message));
+    const evB = (expr) => pB.evaluate((e) => window.eval(e), expr);
+    const bar = (ev_) => ev_("[$('#presence').hidden, $('#presence').textContent]");
+    await ev("presPing()");
+    ok("T04 먼저 연 사람(A)은 띠 없음", (await bar(ev))[0] === true);
+    await pB.goto(BASE + "/"); await pB.evaluate(() => { localStorage.setItem("who", "시험봇2"); localStorage.setItem("paint.fruit", "peach"); });
+    await pB.goto(BASE + "/");
+    await pB.waitForFunction((s) => window.eval(`S.L && S.stem===${JSON.stringify(s)} && !$('#presence').hidden`), stem0, { timeout: 30000 }).catch(() => {});
+    const bB = await bar(evB);
+    ok("T04 나중 사람(B)에게 «시험봇 님이 이 사진을 편집 중» 띠", !bB[0] && /시험봇 님이 이 사진을 편집 중/.test(bB[1]) && /방금/.test(bB[1]), bB[1]);
+    ok("T04 저장은 막지 않음(B 저장 단추 살아 있음)", await evB("!$('#save').disabled && !S.busy"));
+    await ev("presPing()");
+    ok("T04 B 가 열어도 A 에게는 띠 없음", (await bar(ev))[0] === true);
+    await ev("presLeave()"); await sleep(200); await evB("presPing()");
+    ok("T04 A 가 사진을 닫으면 B 의 띠가 사라짐", (await bar(evB))[0] === true);
+    await ev("presPing()");
+    const bA = await bar(ev);
+    ok("T04 A 가 다시 열면 이번엔 A 가 나중 — A 에게 «시험봇2» 띠", !bA[0] && /시험봇2 님이/.test(bA[1]), bA[1]);
+    await pB.goto("about:blank"); await sleep(500);                       // 창 닫기 = pagehide 때 sendBeacon 으로 나감
+    await ev("presPing()");
+    ok("T04 B 창을 닫으면(pagehide) A 의 띠가 사라짐", (await bar(ev))[0] === true);
+    const same = await ev("(()=>{presShow([{who:who(),open_s:200,idle_s:3},{who:'x',open_s:10}]);const t=$('#presence').textContent;presShow([]);return [t,$('#presence').hidden]})()");
+    ok("T04 같은 이름의 다른 창·몇 분 전부터 글", /같은 이름\(시험봇\)으로 연 다른 창이/.test(same[0]) && /3분 전부터/.test(same[0]) && same[1] === true, same[0]);
+    // 옛 서버(재시작 전 = /api/presence 없음 404)면 조용히 끈다 — 띠·오류 없음
+    const pC = await ctx2.newPage();
+    pC.on("pageerror", (e) => res.errors.push("C pageerror: " + e.message));
+    await pC.route("**/api/presence", (r) => r.fulfill({ status: 404, contentType: "application/json", body: '{"ok":false}' }));
+    await pC.goto(BASE + "/"); await pC.waitForFunction(() => window.eval("S.L && S.stem"), null, { timeout: 30000 }).catch(() => {});
+    await sleep(300);
+    ok("T04 서버에 기능이 없으면(404) 조용히 끔", await pC.evaluate(() => window.eval("presOff && $('#presence').hidden && !presT")));
+    await ctx2.close();
+    const sv = await ev("(async()=>{const r=await fetch('/api/presence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cid:'',fruit:'peach',stem:S.stem})});const r2=await fetch('/api/presence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cid:'t04x',fruit:'peach',stem:'../../etc'})});return [r.status,r2.status]})()");
+    ok("T04 서버: cid 없음 400 · 없는 사진 404", sv[0] === 400 && sv[1] === 404, JSON.stringify(sv));
+    res.http404 = res.http404.filter((u) => u !== "/api/presence");
+    await idle();
+  }
 
   // ── 붓: 새 번호로 빈 곳에 긋기
   const E = await findEmpty(120); ok("빈 칸 찾음", E, JSON.stringify(E));
@@ -103,6 +145,10 @@ try {
   ok("C08 지금 색 Enter = 그 칸으로 초점", await ev(`document.activeElement.matches('.sw.on') && +document.activeElement.dataset.id===${kid2}`));
   const hasHole = await ev("!!document.querySelector('.sw.hole')");
   if (hasHole) { await page.focus('#zoombar [data-act="fit"]'); await key("Tab"); await tabTo("e.matches('.sw.hole')"); await key("Enter"); ok("C08 회색 ? Enter = 설명", /번호가 없는 곳/.test(await ev("$('#msg').textContent"))); }
+  // U05 «회색(번호 없음)» 대신 쉬운 말 — 상태줄·풍선말·도움말이 같은 말을 쓴다
+  const u05 = await ev("(()=>{const c=S.idsCache;S.idsCache={ids:[1],hole:true};renderCount();const r=[$('#count').textContent,$('#count').title];S.idsCache=c;renderCount();return r})()");
+  ok("U05 상태줄 «번호 안 붙은 칠 있음»·풍선말 설명", /번호 안 붙은 칠 있음/.test(u05[0]) && !/회색\(/.test(u05[0]) && /채우기통/.test(u05[1]), JSON.stringify(u05));
+  ok("U05 도움말도 같은 말 · 옛 말 «회색(번호 없음)» 없음", await ev("/번호 안 붙은 칠/.test($('#help').textContent) && !/회색\\(번호 없/.test(document.body.innerHTML)"));
   await tabTo("e.id==='who'"); dialogs.push(true); await key("Enter"); await sleep(200);
   ok("C08 작업자 Enter = 이름 묻기", /시험봇/.test(await ev("$('#who').textContent")) && res.checks.some((c) => /작업자 이름/.test(c.name)));
   // 마우스로 색 칸을 누른 뒤(초점이 칸에 남음) 스페이스 = 끌어서 옮기기(예전 그대로), 색은 안 바뀜
@@ -192,6 +238,61 @@ try {
   await key("0"); await sleep(300);
   await page.mouse.move(683, 380); await page.mouse.wheel(0, -300); await sleep(400);
   ok("휠 = 확대", (await ev("S.z")) > z0 * 1.1);
+  // 260928 휠은 애니메이션 없이 바로 — 굴린 뒤 곧바로 멈춰 있고 마우스 아래 점이 제자리
+  const wb = await ev("(()=>{const r=stage.getBoundingClientRect(),sx=683-r.left,sy=380-r.top;return {sx,sy,x:(sx-S.ox)/S.z,y:(sy-S.oy)/S.z,z:S.z}})()");
+  await page.mouse.wheel(0, -100); await sleep(60);
+  const wa = await ev("({z:S.z,ox:S.ox,oy:S.oy,anim:anim===null})");
+  ok("휠 = 바로 반응(남은 애니메이션 없음)", wa.anim && wa.z > wb.z * 1.05, JSON.stringify(wa));
+  ok("휠 = 마우스 아래 점 고정", Math.abs(wb.sx - (wa.ox + wb.x * wa.z)) < 0.5 && Math.abs(wb.sy - (wa.oy + wb.y * wa.z)) < 0.5);
+  // 260928 T02 조작감 — T01(feel_paint) 에서 찾은 문제마다 하나씩
+  await key("h"); await key("0"); await sleep(300);
+  // ① 끌 때 «원본 보기» 단추·배율 글자를 다시 쓰지 않는다(파이어폭스 11ms/회 원인) ⑧ 한 프레임에 한 번만 그린다
+  const t2a = await ev(`(async()=>{const mo=[];const ob=new MutationObserver((m)=>mo.push(...m));ob.observe(document.querySelector('#orig'),{attributes:true,childList:true,characterData:true,subtree:true});
+    let n=0;const f=applyView;window.applyView=function(){n++;return f.apply(this,arguments)};
+    const r=stage.getBoundingClientRect(),x=r.left+400,y=r.top+300,o=S.ox;
+    stage.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y}));
+    for(let i=1;i<=10;i++)stage.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:x-i*3,clientY:y}));
+    const sync=n;await new Promise((q)=>requestAnimationFrame(()=>requestAnimationFrame(q)));const afterFrame=n;
+    stage.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x-30,clientY:y}));
+    window.applyView=f;ob.disconnect();return {mut:mo.length,sync,afterFrame,dx:S.ox-o}})()`);
+  ok("T02① 끌 때 원본 보기 단추를 다시 쓰지 않음", t2a.mut === 0, JSON.stringify(t2a));
+  ok("T02⑧ 끌기 움직임 10번 = 그리기는 프레임마다 한 번(모아서)", t2a.sync === 0 && t2a.afterFrame >= 1 && t2a.afterFrame <= 2 && Math.abs(t2a.dx + 30) < 0.01, JSON.stringify(t2a));
+  await ev("ACTS.orig()"); ok("T02① 원본 보기 단추는 바뀔 때는 그대로 바뀜", (await ev("document.querySelector('#orig').textContent")).includes("색 다시 보기")); await ev("ACTS.orig()");
+  // ② 연달아 누른 확대는 가던 애니메이션의 목표만 옮긴다(다시 시작하지 않음) · 끝에서 목표에 정확히
+  const t2b = await ev(`(async()=>{const z0=S.z;ACTS['zoom-in']();const a=anim;await new Promise((q)=>requestAnimationFrame(q));ACTS['zoom-in']();const same=anim===a;
+    await new Promise((q)=>setTimeout(q,600));return {same,ratio:S.z/z0,done:anim===null}})()`);
+  ok("T02② 확대 연달아 = 목표만 옮김(애니메이션 재시작 없음)", t2b.same && t2b.done && Math.abs(t2b.ratio - 1.5625) < 1e-6, JSON.stringify(t2b));
+  // ② 키를 누르고 있으면(반복) 바로 반영
+  await key("0"); await sleep(300);
+  await page.keyboard.down("="); await sleep(400); const zk1 = await ev("S.z");
+  await page.keyboard.down("="); const zk2 = await ev("({z:S.z,anim:anim===null})"); await page.keyboard.up("=");
+  ok("T02② + 누르고 있기(키 반복) = 바로 반영", zk2.anim && Math.abs(zk2.z / zk1 - 1.25) < 1e-6, JSON.stringify({ zk1, zk2 }));
+  // ③ 확대 중에 끌기 시작 → 확대는 목표까지 마치고 옮긴다
+  await key("0"); await sleep(300);
+  const zt = await ev("(()=>{ACTS['zoom-in']();return anim?anim.to.z:S.z})()");
+  await page.mouse.move(700, 400); await page.mouse.down({ button: "middle" }); await page.mouse.move(690, 400); await page.mouse.up({ button: "middle" });
+  ok("T02③ 확대 중 끌기 = 확대는 끝까지", Math.abs((await ev("S.z")) / zt - 1) < 1e-9, `${await ev("S.z")} vs ${zt}`);
+  // ④ 확대 중 휠 = 지금 보이는 값에서 휠 한 칸만큼(튀지 않음)
+  await key("0"); await sleep(300);
+  const t2d = await ev(`(async()=>{ACTS['zoom-in']();await new Promise((q)=>requestAnimationFrame(q));const z1=S.z;const r=stage.getBoundingClientRect();
+    stage.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:r.left+300,clientY:r.top+300,deltaY:-100,deltaMode:0}));return {k:S.z/z1,anim:anim===null}})()`);
+  ok("T02④ 확대 중 휠 = 한 칸만큼만(튀지 않음)", t2d.anim && Math.abs(t2d.k - Math.exp(0.14)) < 1e-6, JSON.stringify(t2d));
+  // ⑤ 손 도구 더블클릭 · 가운데 버튼 더블클릭 = 가운데로 맞춤
+  const isFit = "(()=>{const f=fitView();return Math.abs(S.z-f.z)<1e-6&&Math.abs(S.ox-f.ox)<1e-6&&Math.abs(S.oy-f.oy)<1e-6})()";
+  await key("1"); await sleep(300);
+  await page.mouse.dblclick(700, 400); await sleep(400);
+  ok("T02⑤ 손 도구 더블클릭 = 가운데로 맞춤", await ev(isFit));
+  await key("b"); await key("1"); await sleep(300); const u5 = await ev("S.undo.length");
+  await ev("window.__dp={};for(const t of ['mousedown','auxclick'])window.addEventListener(t,(e)=>{if(e.button===1)window.__dp[t]=e.defaultPrevented})");
+  await page.mouse.click(700, 400, { button: "middle", clickCount: 2 }); await sleep(400);
+  ok("T02⑤ 가운데 버튼 더블클릭 = 가운데로 맞춤(칠하지 않음)", (await ev(isFit)) && (await ev("S.undo.length")) === u5);
+  const dp = await ev("window.__dp");
+  ok("T02⑥ 가운데 버튼 기본 동작 막음(자동 스크롤 표시 안 뜸)", dp.mousedown === true && dp.auxclick !== false, JSON.stringify(dp));
+  // ⑦ 스페이스를 누른 채 창 초점을 잃으면 풀린다
+  await page.keyboard.down(" "); const sd1 = await ev("spaceDown");
+  await ev("window.dispatchEvent(new Event('blur'))"); const sd2 = await ev("spaceDown"); await page.keyboard.up(" ");
+  ok("T02⑦ 스페이스 누른 채 창을 떠나면 풀림", sd1 === true && sd2 === false);
+  await key("h");
   await key("0"); await sleep(300);
   // 스페이스+끌기
   await key("b");
@@ -261,6 +362,25 @@ try {
   await key("b"); await key("n"); const sv = await ev("S.cur");
   [sx, sy] = await scr(ex + 20, ey + 100); [tx, ty] = await scr(ex + 90, ey + 100);
   await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(tx, ty, { steps: 6 }); await page.mouse.up();
+  // U01 이름 없으면 저장 안 함 — 이름 창 취소·빈칸·«익명» 이면 알림만 뜨고 서버로 아무것도 안 보내며 사진도 안 넘어간다
+  {
+    const posts = []; const onReq = (r) => { if (r.method() === "POST" && /\/api\/(save|status|save_instances|boxes|worklog)/.test(r.url())) posts.push(r.url()); };
+    page.on("request", onReq);
+    const stemU = await ev("S.stem"), nAlert = () => res.checks.filter((c) => /dialog: 이름을 적어야 저장됩니다/.test(c.name)).length;
+    await ev("localStorage.removeItem('who')");
+    dialogs.push(false, true); await key("Control+Enter"); await sleep(300); await idle();
+    ok("U01 이름 창 취소 + Ctrl+Enter = 저장 안 함·안 넘어감", posts.length === 0 && (await ev("S.stem")) === stemU && (await ev("S.dirty")) && nAlert() === 1
+      && /이름을 적어야 저장됩니다/.test(await ev("$('#msg').textContent")), `posts=${posts.length} alert=${nAlert()}`);
+    dialogs.push("   ", true); await key("Control+s"); await sleep(300); await idle();
+    ok("U01 빈칸 + Ctrl+S = 저장 안 함", posts.length === 0 && (await ev("S.dirty")) && nAlert() === 2 && (await ev("localStorage.getItem('who')")) === null, `posts=${posts.length}`);
+    dialogs.push("익명", true); await ev("ACTS.exclude()"); await sleep(300); await idle();
+    ok("U01 «익명» + 빼기 = 안 뺌", posts.length === 0 && (await ev("S.stem")) === stemU && nAlert() === 3, `posts=${posts.length}`);
+    ok("U01 예전에 적힌 «익명» 은 이름으로 안 침", (await ev("(localStorage.setItem('who','익명'), who())")) === "");
+    await ev("localStorage.setItem('who','시험봇')");
+    await tabTo("e.id==='who'"); dialogs.push(""); await key("Enter"); await sleep(200);
+    ok("U01 작업자 칸에서 비워도 적어 둔 이름은 그대로", (await ev("who()")) === "시험봇" && /시험봇/.test(await ev("$('#who').textContent")));
+    page.off("request", onReq);
+  }
   res.saved_id = sv;
   await key("Control+s"); await sleep(300); await idle();
   const saveMsg = await ev("document.querySelector('#msg').textContent");
@@ -337,6 +457,60 @@ try {
   await key("a"); await idle(); ok("A = 이전 사진", (await ev("S.stem")) === stem0);
   await key("Control+Enter"); await sleep(300); await idle();
   ok("Ctrl+Enter = 저장하고 다음", (await ev("S.stem")) === stem1);
+  // U02 고친 것 0번 저장 = «확인만»: 저장·✓ 는 그대로 · 알림에 «확인만» · 상태줄 «고침 N · 확인만 M» · 앞서 고친 사진(stem0)은 확인만 저장을 또 해도 «고침»
+  {
+    await key("Control+s"); await sleep(300); await idle();
+    const u2 = await ev("({msg:$('#msg').textContent,edits:(S.lastWork||{}).edits,kind:S.kinds&&S.kinds[S.stem],k0:S.kinds&&S.kinds[" + JSON.stringify(stem0) + "],mark:$('#photo').selectedOptions[0].textContent,dirty:S.dirty})");
+    ok("U02 고친 것 0번 저장 = 저장·✓ 하고 «확인만» 알림", /저장했습니다/.test(u2.msg) && /«확인만»/.test(u2.msg) && u2.edits === 0 && u2.mark.startsWith("✓") && !u2.dirty, JSON.stringify(u2));
+    ok("U02 확인만 저장 뒤에도 앞서 고친 사진은 «고침»", u2.kind === "confirm_only" && u2.k0 === "edit", JSON.stringify(u2));
+    const srv = await ev("getJSON('/api/worklog_kinds?fruit='+S.fruit)");
+    ok("U02 서버 집계(/api/worklog_kinds) = 화면과 같음", srv.by_stem[stem1] === "confirm_only" && srv.by_stem[stem0] === "edit", JSON.stringify(srv.by_stem));
+    const t = await ev("(renderExport(),$('#exp-txt').textContent)"), n = await ev(`(()=>{const ok=S.items.filter(it=>itemMark(it)==='✓ ');return {ok:ok.length,ed:ok.filter(it=>S.kinds[it.stem]==='edit').length,co:ok.filter(it=>S.kinds[it.stem]==='confirm_only').length}})()`);
+    const m = /사람 확정 (\d+)장 = 고침 (\d+) · 확인만 (\d+)(?: · 기록 없음 (\d+))?/.exec(t) || [];
+    ok("U02 상태줄 «사람 확정 N장 = 고침 · 확인만(· 기록 없음)» 합이 맞음", +m[1] === n.ok && +m[2] === n.ed && +m[3] === n.co && n.ed >= 1 && n.co >= 1 && +(m[4] || 0) === n.ok - n.ed - n.co, t + " " + JSON.stringify(n));
+    const off = await ev("(()=>{const k=S.kinds;S.kinds=null;renderExport();const t=$('#exp-txt').textContent;S.kinds=k;renderExport();return t})()");
+    ok("U02 서버가 집계를 모르면(재시작 전) 예전 표시 그대로", /^사람 확정 \d+장 · /.test(off) && !/고침/.test(off), off);
+  }
+
+  // C05 작업 기록만 500 = 저장은 되고 «기록 못 남김» 알림 · S.kinds 그대로 · 다음 저장 때 같은 id 로 다시 보내 한 번만 적힘
+  {
+    const wlBlock = (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"ok":false,"error":"시험"}' });
+    await page.route("**/api/worklog", wlBlock);
+    await ev("wlReset(0);S.wl.edits=1;S.savedHash=null");   // «고침» 저장(C04: 저장된 칠과 다르다고 둠) — 기록이 남으면 kinds 가 edit 로 바뀔 저장
+    await key("Control+s"); await sleep(300); await idle();
+    const c5 = await ev("({msg:$('#msg').textContent,kind:S.kinds&&S.kinds[S.stem],pend:(S.wlPending||[]).length,id:(S.lastWork||{}).id,dirty:S.dirty,mark:$('#photo').selectedOptions[0].textContent})");
+    ok("C05 기록만 실패 = 저장은 됨 · «작업 기록을 못 남겼습니다» · kinds 그대로", /저장했습니다/.test(c5.msg) && /작업 기록을 못 남겼습니다/.test(c5.msg) && !/«확인만» 으로 기록/.test(c5.msg) && c5.kind === "confirm_only" && c5.pend === 1 && !c5.dirty && c5.mark.startsWith("✓"), JSON.stringify(c5));
+    await page.unroute("**/api/worklog", wlBlock);
+    await key("Control+s"); await sleep(300); await idle();
+    const c5b = await ev("({msg:$('#msg').textContent,kind:S.kinds[S.stem],pend:S.wlPending.length})");
+    ok("C05 다음 저장 = 못 보낸 기록도 보냄 · kinds «고침»", c5b.pend === 0 && c5b.kind === "edit" && !/못 남겼습니다/.test(c5b.msg), JSON.stringify(c5b));
+    const dup = await ev(`postJSON('/api/worklog',{fruit:S.fruit,stem:S.stem,by:'시험',action:'save',edits:1,id:${JSON.stringify(c5.id)}})`);
+    ok("C05 같은 id 다시 보내면 서버가 또 적지 않음", dup.dup === true, JSON.stringify(dup));
+  }
+
+  // C04 «고침/확인만» = 마지막 저장 칠과 다른가: 칠→저장→Ctrl+Z→저장 = 고침 · 원본 다시 불러오기→저장 = 고침 · 저장 중 들어온 편집은 다음 저장 몫
+  {
+    const poke = "(()=>{const b=snapshot();S.L[0]=S.L[0]?0:1;pushUndo(b,0,0,1,1)})()";
+    await ev(poke); await key("Control+s"); await sleep(300); await idle();
+    await key("Control+z"); await key("Control+s"); await sleep(300); await idle();
+    const a = await ev("({...S.lastWork,msg:$('#msg').textContent})");
+    ok("C04 칠→저장→Ctrl+Z→저장 = 고침(edits 0 이어도)", a.changed === true && a.edits === 0 && a.undos === 1 && !/«확인만»/.test(a.msg), JSON.stringify(a));
+    await key("Control+s"); await sleep(300); await idle();
+    ok("C04 그대로 또 저장 = 확인만", (await ev("S.lastWork.changed")) === false);
+    dialogs.push(true); await ev("ACTS['reload-orig']()"); await sleep(300); await idle();
+    await key("Control+s"); await sleep(300); await idle();
+    ok("C04 원본 다시 불러오기→저장 = 고침", (await ev("S.lastWork.changed")) === true, JSON.stringify(await ev("S.lastWork")));
+    const slow = async (r) => { await sleep(800); await r.continue(); };
+    await page.route("**/api/save", slow);
+    const p = ev("save()"); await sleep(250);
+    await ev(poke);                                  // 저장을 기다리는 사이 들어온 편집(✨·초벌 흉내)
+    await p; await idle(); await page.unroute("**/api/save", slow);
+    const f = await ev("({w:S.lastWork,dirty:S.dirty,left:S.wl.edits})");
+    ok("C04 저장 중 편집 = 첫 저장은 확인만·edits 0, 다음 몫으로 남음", f.w.changed === false && f.w.edits === 0 && f.dirty && f.left === 1, JSON.stringify(f));
+    await key("Control+s"); await sleep(300); await idle();
+    const g = await ev("S.lastWork");
+    ok("C04 두 번째 저장 = 고침·edits 1", g.changed === true && g.edits === 1, JSON.stringify(g));
+  }
 
   // ── 빼기 / 빼기 취소
   await ev("ACTS.exclude()"); await sleep(300); await idle();
@@ -379,7 +553,7 @@ try {
   ok("이름 찾기", (await ev("document.querySelector('#photo').options.length")) >= 1);
   await page.fill("#q", ""); await page.press("#q", "Enter"); await sleep(300); await idle();
   await page.check("#only-todo"); await sleep(300); await idle();
-  ok("안 한 것만", await ev("[...document.querySelector('#photo').options].every(o=>o.textContent.startsWith('　'))"));
+  ok("안 한 것만", await ev("[...document.querySelector('#photo').options].every(o=>/^(　|! )/.test(o.textContent))"));
   await page.uncheck("#only-todo"); await sleep(300); await idle();
   // 카운팅 표본 100장(C01): 과일 사진이 100장 이상이면 정확히 100장, 다시 계산해도 같은 목록, 진행률에 «표본 n/100»
   await page.check("#only-sample"); await sleep(300); await idle();
@@ -388,11 +562,21 @@ try {
   ok("표본 = 결정적", await ev("(()=>{const a=sampleOf(S.fruit,[...S.items].reverse());return a.size===S.sample.size&&[...a].every(s=>S.sample.has(s))})()"));
   ok("표본 진행률", /표본 \d+\/\d+ 확정/.test(await ev("document.querySelector('#prog').textContent")), await ev("document.querySelector('#prog').textContent"));
   await page.uncheck("#only-sample"); await sleep(300); await idle();
+  // C07(지적7): flag·unreviewed·번호만 exclude 는 ✓·완료가 아님 — 진행률·표본·사람 확정·«안 한 것만» 이 같은 판정을 쓴다
+  const c07 = await ev(`(()=>{const k=S.items.slice(0,5),keep=k.map(it=>[it.confirmed,it.confirmed_instances]),cnt=()=>{renderProgress();return [+$('#prog').textContent.match(/진행 (\\d+)/)[1],+$('#exp-txt').textContent.match(/사람 확정 (\\d+)/)[1]]};
+    k.forEach(it=>{it.confirmed=null;it.confirmed_instances=null});const b=cnt();
+    [['flag',null],['unreviewed',null],[null,'exclude'],['unreviewed','flag'],['ok',null]].forEach((v,i)=>{k[i].confirmed=v[0];k[i].confirmed_instances=v[1]});
+    const a=cnt(),marks=k.map(itemMark),in0=!outOfCanon(k[4]);$('#only-todo').checked=true;renderList(S.stem);
+    const opts=[...$('#photo').options].map(o=>o.value),todo=[0,1,2,3].every(i=>opts.includes(k[i].stem)||outOfCanon(k[i]))&&(!opts.includes(k[4].stem)||k[4].stem===S.stem);
+    k.forEach((it,i)=>{it.confirmed=keep[i][0];it.confirmed_instances=keep[i][1]});$('#only-todo').checked=false;renderList(S.stem);renderProgress();
+    return {b,a,marks,in0,todo}})()`);
+  ok("C07 flag=! · unreviewed·번호 exclude=안 함 · ok=✓", JSON.stringify(c07.marks) === JSON.stringify(["! ", "　", "　", "! ", "✓ "]), JSON.stringify(c07));
+  ok("C07 진행·사람 확정에 ✓(ok) 한 장만 더해짐", c07.a[1] === c07.b[1] + 1 && c07.a[0] === c07.b[0] + (c07.in0 ? 1 : 0) && c07.todo, JSON.stringify(c07));
   // C15 헷갈리는 순: 미확정이 앞(점수 큰 순) · 확정은 뒤 · 지금 사진 그대로 · 이름 순으로 돌아옴
   const stemS = await ev("S.stem");
   await page.selectOption("#sort", "unc"); await sleep(300); await idle();
   const u15 = await ev(`(()=>{const o=[...$('#photo').options].map(o=>o.value),it=o.map(s=>S.items.find(x=>x.stem===s)),
-    todo=it.map(x=>itemMark(x)==='　'),sc=it.map(x=>todo[it.indexOf(x)]?uncScore(x):-2);
+    todo=it.map(x=>!itemDone(x)),sc=it.map(x=>todo[it.indexOf(x)]?uncScore(x):-2);
     return {n:o.length,all:S.items.length,unc:Object.keys(S.unc).length,cur:S.stem,sel:$('#photo').value,
       todoFirst:todo.indexOf(false)<0||todo.slice(todo.indexOf(false)).every(t=>!t),
       desc:sc.every((v,i)=>i===0||v<=sc[i-1]),top:sc[0],tag:/헷갈림 \\d\\.\\d\\d$/.test($('#photo').options[0].textContent)}})()`);
@@ -413,6 +597,66 @@ try {
   await ev("(()=>{S.items.find(x=>x.stem===S.stem).confirmed=window._c21;setDirty(false)})()");
   await page.fill("#q", ""); await page.uncheck("#only-todo"); await sleep(300); await idle();
   ok("C21 되돌림 뒤 지금 사진 그대로", (await ev("S.stem")) === stemS && !(await ev("S.dirty")));
+  // U03 정본 제외 표시: 모래상자 manifest(PAINT_E2E_CANON)가 없으면 예전 그대로 → 복숭아 2장을 excluded_* 로 적으면
+  //     «정본만 보기»(기본 켜짐)로 숨고 진행률 분모 = 정본 장수 · 끄면 흐린 글씨 «✕ 정본 제외» · 사유(AI)는 안 보임 · 지우면 원래대로
+  { const CANON = process.env.PAINT_E2E_CANON || "";
+    const u3 = async () => ev(`({canon:S.canon?[...S.canon]:null,lbl:$('#canon-lbl').hidden,chk:$('#only-canon').checked,n:$('#photo').options.length,all:S.items.length,
+      prog:$('#prog').textContent,title:$('#photo').title,cur:S.stem,sel:$('#photo').value,
+      opts:[...$('#photo').options].filter(o=>o.classList.contains('noncanon')).map(o=>[o.value,o.textContent,getComputedStyle(o).color])})`);
+    const r0 = await u3();
+    ok("U03 manifest 없음 = 체크 숨김·예전 목록·진행률", CANON && r0.canon === null && r0.lbl && r0.n === r0.all && !/정본/.test(r0.prog), JSON.stringify(r0).slice(0, 200));
+    const stems = await ev("S.items.map(x=>x.stem)"), exs = stems.filter((x) => x !== stemS).slice(-2);
+    fs.writeFileSync(CANON, "fruit,stem,action,reason,source\n" + stems.map((x) => `peach,${x},${exs.includes(x) ? "excluded_duplicate,reviewed_duplicate,ai" : "keep,,human"}`).join("\n")
+      + "\npeach,없는사진,excluded_flag,x,ai\napple,아무거나,excluded_duplicate,y,ai\n");
+    await ev("loadList(S.stem)"); await idle(); const r1 = await u3();
+    const nd = await ev(`S.items.filter(it=>!${JSON.stringify(exs)}.includes(it.stem)&&itemDone(it)).length`);
+    ok("U03 정본만 보기(기본 켜짐) = 빠진 2장 숨김·지금 사진 그대로", !r1.lbl && r1.chk && r1.n === r1.all - 2 && r1.canon.length === 2 && exs.every((x) => r1.canon.includes(x)) && r1.opts.length === 0 && r1.cur === stemS && r1.sel === stemS, JSON.stringify(r1).slice(0, 300));
+    ok("U03 진행률 분모 = 정본 장수", new RegExp(`^진행 ${nd}/${r1.all - 2} \\(\\d+%\\) 정본 · 표본`).test(r1.prog) && /정본 \d+장/.test(r1.title), r1.prog + " | " + r1.title);
+    await page.uncheck("#only-canon"); await sleep(300); await idle(); const r2 = await u3();
+    ok("U03 끄면 빠진 사진도 흐린 글씨 «✕ 정본 제외»", r2.n === r2.all && r2.opts.length === 2 && r2.opts.every((o) => exs.includes(o[0]) && / · ✕ 정본 제외$/.test(o[1]) && o[2] === "rgb(118, 118, 118)") && r2.prog === r1.prog && (await ev("localStorage.getItem('paint.canon')")) === "0", JSON.stringify(r2.opts));
+    ok("U03 사유·AI 판정은 안 보임", !r2.opts.some((o) => /reviewed|duplicate|AI|ai/.test(o[1])) && !JSON.stringify(await ev("getJSON('/api/canon?fruit=peach')")).includes("reviewed"));
+    await page.selectOption("#photo", exs[0]); await page.waitForFunction((x) => window.eval(`S.stem===${JSON.stringify(x)} && S.L`), exs[0], { timeout: 30000 }); await idle();
+    const mk = await ev("$('#photo').selectedOptions[0].textContent");
+    await page.check("#only-canon"); await sleep(300); await idle(); const r3 = await u3();
+    ok("U03 빠진 사진을 연 채 다시 켜면 = 정본 사진으로 넘어감", r3.n === r3.all - 2 && !exs.includes(r3.cur) && (await ev("localStorage.getItem('paint.canon')")) === "1", mk + " → " + r3.cur);
+    // C06: manifest 에 한 장(unk)이 아예 없으면 «정본 확인 불가» — 정본 분모·«정본만 보기»에서 빠지고 제외와 따로 표시
+    const unk = stems.filter((x) => x !== stemS && x !== r3.cur && !exs.includes(x))[0];
+    fs.writeFileSync(CANON, "fruit,stem,action\n" + stems.filter((x) => x !== unk).map((x) => `peach,${x},${exs.includes(x) ? "excluded_duplicate" : "keep"}`).join("\n") + "\n");
+    await ev("loadList(S.stem)"); await idle(); const r5 = await u3();
+    await page.uncheck("#only-canon"); await sleep(300); await idle(); const r6 = await u3();
+    ok("C06 manifest 에 없는 사진 = 정본 확인 불가(분모 제외·따로 표시)", r5.n === r5.all - 3 && new RegExp(`/${r5.all - 3} \\(`).test(r5.prog) && /정본 확인 불가 1장/.test(r5.title)
+      && r6.opts.length === 3 && r6.opts.some((o) => o[0] === unk && / · \? 정본 확인 불가$/.test(o[1])) && r6.opts.filter((o) => / · ✕ 정본 제외$/.test(o[1])).length === 2, JSON.stringify([r5.prog, r5.title, r6.opts]).slice(0, 400));
+    await page.check("#only-canon"); await sleep(300); await idle();
+    await page.selectOption("#photo", stemS); await page.waitForFunction((x) => window.eval(`S.stem===${JSON.stringify(x)} && S.L`), stemS, { timeout: 30000 }); await idle();
+    fs.unlinkSync(CANON);                                // 모래상자 안의 시험 파일만 지운다
+    await ev("loadList(S.stem)"); await idle(); const r4 = await u3();
+    ok("U03 manifest 지우면 원래대로", r4.canon === null && r4.lbl && r4.n === r4.all && r4.cur === stemS && !/정본/.test(r4.prog), JSON.stringify(r4).slice(0, 200));
+  }
+  // U04 «촬영 순»: 이름 속 숫자를 숫자로 — 네 과일의 실제 이름 모양으로 비교 규칙을 보고, 목록 순서·기억·지금 사진 유지를 본다
+  { const cases = [
+      [["20150919_174151_image11", "20150919_174151_image6", "20150919_174151_image1", "20150919_174151_image106", "20150919_174151_image101"],
+       ["20150919_174151_image1", "20150919_174151_image6", "20150919_174151_image11", "20150919_174151_image101", "20150919_174151_image106"]],
+      [["210629-t1-10", "210629-t1-02", "210629-t2-01", "210629-t1-01", "210629-t2-of11-05"], ["210629-t1-01", "210629-t1-02", "210629-t1-10", "210629-t2-01", "210629-t2-of11-05"]],
+      [["Camera 3 Video (115)_601", "Camera 3 Video (16)_61", "Camera 3 Video (16)_1", "Camera 1 Video (69)_61"], ["Camera 1 Video (69)_61", "Camera 3 Video (16)_1", "Camera 3 Video (16)_61", "Camera 3 Video (115)_601"]],
+      [["1060", "165", "2094", "12"], ["12", "165", "1060", "2094"]],
+      [["dataset2_front_1470", "dataset2_back_360", "dataset2_front_870"], ["dataset2_back_360", "dataset2_front_870", "dataset2_front_1470"]],
+      // C08: 16자리 넘는 숫자도 정확히(Number 로는 둘이 같아짐), 앞 0 은 떼고 비교, 값이 같으면 글자 순(01 < 1)
+      [["image09007199254740993", "image9007199254740992", "image11", "image6", "image1", "image01"],
+       ["image01", "image1", "image6", "image11", "image9007199254740992", "image09007199254740993"]]];
+    const got = await ev(`${JSON.stringify(cases)}.map(c=>c[0].slice().sort(natCmp))`);
+    ok("U04 촬영 순 비교 = 이름 끝 번호를 숫자로(사과·복숭아·블루베리·포도)", cases.every((c, i) => JSON.stringify(got[i]) === JSON.stringify(c[1])), JSON.stringify(got));
+    const u4 = async () => ev(`({opts:[...$('#photo').options].map(o=>o.value),want:S.items.map(x=>x.stem).sort(natCmp),cur:S.stem,sel:$('#photo').value,
+      lbl:$('#sort').selectedOptions[0].textContent,mem:localStorage.getItem('paint.sort'),names:[...$('#sort').options].map(o=>o.textContent)})`);
+    await page.selectOption("#sort", "shot"); await sleep(300); await idle(); const s1 = await u4();
+    ok("U04 «촬영 순» 고르면 목록이 촬영 순·지금 사진 그대로·기억", s1.lbl === "촬영 순" && JSON.stringify(s1.opts) === JSON.stringify(s1.want) && s1.cur === stemS && s1.sel === stemS && s1.mem === "shot"
+      && JSON.stringify(s1.names) === JSON.stringify(["이름 순", "촬영 순", "헷갈리는 순"]), JSON.stringify(s1).slice(0, 300));
+    const nx = await ev("(()=>{const o=$('#photo').options,i=$('#photo').selectedIndex;return o[i+1]?o[i+1].value:null})()");
+    if (nx) { await ev("document.activeElement.blur()"); await key("d"); await page.waitForFunction((x) => window.eval(`S.stem===${JSON.stringify(x)} && S.L`), nx, { timeout: 30000 }); await idle(); }
+    ok("U04 촬영 순에서 D = 목록 다음 사진", !nx || (await ev("S.stem")) === nx, String(nx));
+    if (nx) { await page.selectOption("#photo", stemS); await page.waitForFunction((x) => window.eval(`S.stem===${JSON.stringify(x)} && S.L`), stemS, { timeout: 30000 }); await idle(); }
+    await page.selectOption("#sort", "name"); await sleep(300); await idle(); const s2 = await u4();
+    ok("U04 «이름 순» 으로 돌아가면 예전 글자 순", JSON.stringify(s2.opts) === JSON.stringify(s2.opts.slice().sort()) && s2.mem === "name" && s2.cur === stemS, JSON.stringify(s2.opts.slice(0, 5)));
+  }
   // C22: 저장을 기다리는 사이 Ctrl+Z·N 은 안 먹고, 그새 ✨ 답처럼 칠이 바뀌어도 세 파일은 저장 누른 순간의 칠 · 바뀐 칠은 «저장 안 됨» 으로 남는다
   //      (postJSON 을 가짜로 바꿔 디스크는 안 쓴다 — 답은 손으로 하나씩 풀어 준다)
   const c22 = await ev(`(async()=>{const keep={post:postJSON,ln:S.lastNew,wl:S.wl,it:{...S.items.find(x=>x.stem===S.stem)}};
@@ -583,6 +827,13 @@ try {
     await page.setViewportSize({ width: w, height: h }); await sleep(400);
     const lay = await ev("(()=>{const q=(s)=>document.querySelector(s).getBoundingClientRect();const st=q('#stage'),zb=q('#zoombar'),sv=q('#save');return {stageH:st.height|0,zoomIn:zb.right<=st.right+1&&zb.bottom<=st.bottom+1,saveVis:sv.right<=innerWidth&&sv.bottom<=innerHeight,scrollX:document.documentElement.scrollWidth>innerWidth}})()");
     ok(`${w}×${h} 화면 배치`, lay.stageH > 200 && lay.zoomIn && lay.saveVis && !lay.scrollX, JSON.stringify(lay));
+    if (w === 1280) {
+      // U05 노트북 1280×720: 상태줄 칸(알림·진행·재학습·열매 수·위치·작업자)이 두 줄 안에 다 들어감(«…» 로 안 잘림)
+      await ev("say('210629-t1-01 을(를) 열었습니다. 색 하나 = 열매 하나입니다. 저장하면 다음 사진으로 넘어갑니다.'); $('#who').textContent='작업자: (눌러서 이름 적기)'");
+      const cl = await ev("[...document.querySelectorAll('#statusbar > div')].map(d=>({id:d.id,w:d.clientWidth,sw:d.scrollWidth,h:d.clientHeight,sh:d.scrollHeight})).filter(d=>d.sw>d.w+1||d.sh>d.h+1)");
+      ok("U05 1280×720 상태줄 칸 안 잘림", cl.length === 0, JSON.stringify(cl));
+      await ev("$('#who').textContent='작업자: '+(who()||'(눌러서 이름 적기)')");
+    }
     if (w <= 1024) {
       await key("s"); await ev(`say(${JSON.stringify(LONG)})`);
       // 알림: 두 줄 안에 다 들어가고(글자 높이 ≤ 칸 높이), 잘려도 title 에 전체

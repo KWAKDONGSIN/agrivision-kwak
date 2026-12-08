@@ -17,8 +17,8 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(dirname "$HERE")"
-PY=${PY:-/home/kds0206/.conda/envs/kwak/bin/python}
-NODE=${NODE:-/home/kds0206/.local/node22/bin/node}
+PY=${PY:-/home/kds0206/miniconda3/envs/kwak/bin/python}
+NODE=${NODE:-/home/kds0206/miniconda3/envs/tools/bin/node}
 OUT="$HERE/_out"
 LOGS="$OUT/logs"
 mkdir -p "$LOGS"
@@ -137,7 +137,9 @@ if want api; then
   # t3_login_rate·t4_flag 는 2026-09-20 구조 사이클 2 가 더한 것(로그인 429 · 판정 flag 갈래).
   #   글롭을 쓰지 않는다 — 폴더에 떨어진 것이 조용히 묶음을 늘리지 않게(2차 검수 §8-2 와 같은 이유).
   # t5_inst_cache 는 2026-09-25 C07(/instances ETag·메모리 캐시 — 저장·되돌림 뒤 새 번호) · 포트 5441 고정.
-  for f in t1_api regress_all t3_login_rate t4_flag t5_inst_cache; do
+  # t7_name_required 는 2026-09-29 C01(이름 없는 변경 요청 400 · 포트 5451 고정).
+  # t9_edit_ver 는 261202 s0-a(같은 사진 동시 저장 409 · 빈 포트 5461~).
+  for f in t1_api regress_all t3_login_rate t4_flag t5_inst_cache t7_name_required t9_edit_ver; do
     [ -f "$HERE/api/$f.py" ] || continue
     ( cd "$HERE/api" && run1 "api/$f" "api_$f" "$PY" -u "$HERE/api/$f.py" ) || FAILED=1
   done

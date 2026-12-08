@@ -3,7 +3,7 @@
 # 사용법:  bash app/run.sh        (끄기: bash app/run.sh stop)
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PY=/home/kds0206/.conda/envs/kwak/bin/python
+PY=${PY:-/home/kds0206/miniconda3/envs/kwak/bin/python}   # 261128: 서버 재설치 뒤 다른 파이썬을 쓸 수 있게 · 261129: 기본값을 지금 있는 miniconda3 경로로
 PORT=${PORT:-5111}
 # 원본 이미지·마스크 폴더. 검수 완료 «수정판 데이터셋» 을 보게 하려면 이것만 바꾸면 된다:
 #   LABELTOOL_DATA_ROOT=~/datasets_fixed bash app/run.sh restart

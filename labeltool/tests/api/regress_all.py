@@ -74,9 +74,19 @@ def row(fruit, kind, op, ok, note=""):
         L.chk("%s · %s · %s" % (FKO[fruit], kind, op), ok, note)
 
 
+def is_clean(fruit, stem):
+    """세 작업 어느 것도 확정·고침 기록이 없는 사진. (2026-12-05 추가)
+    복숭아는 10-03 색 초벌 저장 뒤 거의 다 «fixed» 라, 이걸 안 보고 고르면 Enter확정·되돌리기가
+    툴 잘못이 아닌데도 실패로 나왔다."""
+    rec = st_of(fruit).get(stem)
+    return all(conf(rec, k) is None for k, _ in TASKS)
+
+
 def run_fruit(a, fruit, has_inst, dupgroups):
-    items = a.get("/api/list?fruit=%s&page_size=60" % fruit)["items"]
-    pool = [x["stem"] for x in items]
+    items = a.get("/api/list?fruit=%s&page_size=500" % fruit)["items"]
+    # pop() 은 끝에서 꺼낸다 → 깨끗한 사진을 끝에 둬서 먼저 쓰게 한다(나머지 순서는 그대로)
+    allst = [x["stem"] for x in items]
+    pool = [x for x in allst if not is_clean(fruit, x)][-60:] + [x for x in allst if is_clean(fruit, x)][:60]
     for kind, label in TASKS:
         # ── ① 목록
         j = a.get("/api/list?fruit=%s&page_size=60&mode=%s" % (fruit, kind))
@@ -94,12 +104,25 @@ def run_fruit(a, fruit, has_inst, dupgroups):
         row(fruit, label, "판정", c == 200 and got == "flag", "3 문제 → %s" % got)
         # ── ④ 저장
         s2 = pool.pop()
+        s2_clean = is_clean(fruit, s2)
+        if kind == "instances" and has_inst:
+            # 번호 마스크가 있는 사진을 고른다(없는 사진은 /instances 가 404 — 맞는 동작)
+            for cand in [s2] + pool[::-1]:
+                ii = a.get("/api/instance_info?fruit=%s&stem=%s" % (fruit, Q(cand)))
+                if ii.get("has"):
+                    if cand != s2:
+                        pool.remove(cand)
+                        pool.append(s2)
+                        s2 = cand
+                    break
         if kind == "mask":
+            it2 = a.get("/api/item?fruit=%s&stem=%s" % (fruit, Q(s2)))   # s2 의 크기(2026-12-05: 예전엔 s 의 크기를 썼다)
             c, r = a.post("/api/save", {"fruit": fruit, "stem": s2, "action": "fixed",
                                         "by": "곽동신", "note": "회귀",
-                                        "png": png_gray(it["width"], it["height"], 0)})
+                                        "png": png_gray(it2["width"], it2["height"], 0)})
             row(fruit, label, "저장", c == 200 and r.get("wrote_mask"),
-                "판정 %s" % (r.get("status") or {}).get("status"))
+                "판정 %s · 코드 %s %s" % ((r.get("status") or {}).get("status"), c,
+                                        "" if c == 200 else str(r.get("error") or r)[:40]))
         elif kind == "boxes":
             c, r = a.post("/api/boxes", {"fruit": fruit, "stem": s2, "by": "곽동신",
                                          "boxes": [{"xyxy": [5, 5, 50, 50], "cls": "fruit"}]})
@@ -113,11 +136,15 @@ def run_fruit(a, fruit, has_inst, dupgroups):
                 png = a.get_raw("/instances?fruit=%s&stem=%s" % (fruit, Q(s2)))[0]
                 row(fruit, label, "저장", png == 200,
                     "번호 마스크를 읽어 온다(저장은 ⑤ 되돌리기와 짝이라 RGBA 왕복이 필요)"
-                    " · 번호 %s개" % info.get("n_instances"))
+                    " · 번호 %s개" % info.get("n", info.get("n_instances")))
         # ── ⑤ 되돌리기
         if kind == "mask":
             c, r = a.post("/api/revert", {"fruit": fruit, "stem": s2, "by": "곽동신"})
-            row(fruit, label, "되돌리기", c == 200 and r.get("ok"), "지운 것 %s" % r.get("removed"))
+            if c == 400 and not s2_clean and "번호" in str(r):
+                # 번호를 고친 사진은 마스크 되돌리기를 막는 것이 정상(«번호 되돌리기» 를 쓰라는 안내)
+                row(fruit, label, "되돌리기", None, "깨끗한 사진이 없음 · 번호 고친 사진이라 막힘(정상)")
+            else:
+                row(fruit, label, "되돌리기", c == 200 and r.get("ok"), "지운 것 %s" % r.get("removed"))
         elif kind == "boxes":
             row(fruit, label, "되돌리기", None, "상자 되돌리기는 화면 Ctrl+Z 뿐(서버 주소가 없다)")
         else:
@@ -126,11 +153,16 @@ def run_fruit(a, fruit, has_inst, dupgroups):
                 "바뀐 것 %s" % r.get("changed"))
         # ── ⑥ Enter 확정
         s3 = pool.pop()
+        s3_clean = is_clean(fruit, s3)
         c, r = a.post("/api/status", {"fruit": fruit, "stem": s3, "status": "ok", "by": "곽동신",
                                       "confirm": True, "kind": kind})
         rec = st_of(fruit).get(s3)
         others = [k for k, _ in TASKS if k != kind]
-        row(fruit, label, "Enter확정",
+        if not s3_clean:
+            row(fruit, label, "Enter확정", None if (c == 200 and conf(rec, kind) == "ok") else False,
+                "깨끗한 사진이 없음 · 이 칸 %s (다른 칸은 원래 기록이 있어 판정 안 함)" % conf(rec, kind))
+        else:
+          row(fruit, label, "Enter확정",
             c == 200 and conf(rec, kind) == "ok" and all(conf(rec, k) is None for k in others),
             "이 칸 %s · 다른 칸 %s" % (conf(rec, kind), [conf(rec, k) for k in others]))
         # ── ⑦ 묶음 확정

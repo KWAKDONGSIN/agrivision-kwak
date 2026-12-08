@@ -35,8 +35,8 @@ OUT_DIR = os.path.join(TESTS, "_out")
 FIX = os.path.join(TESTS, "fixtures")
 HERE = OUT_DIR                                        # 베껴 온 시험들이 결과 json 을 쓰는 곳
 
-PY = os.environ.get("TESTS_PY", "/home/kds0206/.conda/envs/kwak/bin/python")
-NODE = os.environ.get("TESTS_NODE", "/home/kds0206/.local/node22/bin/node")
+PY = os.environ.get("TESTS_PY", "/home/kds0206/miniconda3/envs/kwak/bin/python")
+NODE = os.environ.get("TESTS_NODE", "/home/kds0206/miniconda3/envs/tools/bin/node")
 
 # 원본 사진·마스크 폴더(읽기 전용). 실서버가 보고 있는 것과 같은 기본값.
 DR = (os.environ.get("TESTS_DATA_ROOT", "").strip()
@@ -382,6 +382,10 @@ def browser(w=1366, h=768, base=None, pw=None, skip_tour=True, login=True):
         if not b.js("return !!document.querySelector('#fruit')"):
             b.go("/")         # /old 가 없는 옛 판 코드(보관본 비교 시험)는 / 가 옛 툴이다
         b.wait("return !!document.querySelector('#fruit option')")
+        # 260929 C01: 서버·옛 툴이 이름 없는 저장을 막는다 → 시험 브라우저는 이름 «시험» 을 적고 시작한다
+        # (이름 칸 자체를 보는 시험은 b25 처럼 스스로 비운다)
+        b.js("const w=document.querySelector('#who'); if (w && !w.value.trim()) w.value='시험';"
+             "try { if (!(localStorage.getItem('who') || '').trim()) localStorage.setItem('who', '시험'); } catch (e) {}")
         if skip_tour:
             close_tour(b)
     return b
