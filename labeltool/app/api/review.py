@@ -31,8 +31,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any
 import csv
-import fcntl
+try:
+    import fcntl
+except ImportError:   # 윈도우 PC 로컬 개발: fcntl 이 없다
+    fcntl = None
 import hashlib
+import threading
 import io
 import json
 import os
@@ -270,11 +274,19 @@ def label_items() -> Any:
 
 
 # ------------------------------------------------------------ 기록(사건) 재생
+_LOCAL_LOCK = threading.RLock()
+
+
 @contextmanager
 def log_lock(kind: str, exclusive: bool):
     """프로세스 간 파일 잠금 — 읽기→검사→기록 전체를 감싼다(여러 서버 워커가 떠도 한 줄씩)."""
     p = log_path(kind) + ".lock"
     os.makedirs(os.path.dirname(p), exist_ok=True)
+    if fcntl is None:
+        # shortcut: 윈도우는 한 프로세스 안 잠금뿐이다(공유 잠금도 배타로), 윈도우에서 서버 여러 개를 띄우면 msvcrt 잠금으로 바꿀 것
+        with _LOCAL_LOCK:
+            yield
+        return
     with open(p, "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         try:
